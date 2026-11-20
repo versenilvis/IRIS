@@ -484,3 +484,108 @@ func TestLiveAliasesAndAbbrs(t *testing.T) {
 		t.Errorf("expected livealias to be removed after ResetLiveAliases")
 	}
 }
+
+func TestLookup_PreservesQuotesInLinePrefix(t *testing.T) {
+	ResetRegistry()
+	Register(&Spec{
+		Name: "abc",
+		Options: []Option{
+			{Name: "--x", TakesArg: true},
+			{Name: "--jkl", Description: "target flag"},
+		},
+	})
+
+	results := Lookup(`abc --x "1 câu gì đó" --j`)
+	found := false
+	for _, r := range results {
+		if r.Cmd == `abc --x "1 câu gì đó" --jkl` {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf(`expected linePrefix to retain quotes, got suggestions: %v`, results)
+	}
+}
+
+func TestLookup_OptionTakesArgTraversal(t *testing.T) {
+	ResetRegistry()
+	Register(&Spec{
+		Name: "git",
+		Options: []Option{
+			{Name: "-C", TakesArg: true},
+		},
+		Subcommands: []Subcommand{
+			{
+				Name: "commit",
+				Options: []Option{
+					{Name: "-m", TakesArg: true},
+					{Name: "--verbose"},
+				},
+				MaxArgs: 1,
+			},
+		},
+	})
+
+	resultsSub := Lookup("git -C /tmp comm")
+	foundCommit := false
+	for _, r := range resultsSub {
+		if strings.Contains(r.Cmd, "commit") {
+			foundCommit = true
+			break
+		}
+	}
+	if !foundCommit {
+		t.Errorf("expected 'commit' subcommand after 'git -C /tmp ', got %v", resultsSub)
+	}
+
+	resultsOpt := Lookup(`git commit -m "commit message" --v`)
+	foundVerbose := false
+	for _, r := range resultsOpt {
+		if strings.Contains(r.Cmd, "--verbose") {
+			foundVerbose = true
+			break
+		}
+	}
+	if !foundVerbose {
+		t.Errorf("expected '--verbose' option after message flag, got %v", resultsOpt)
+	}
+}
+
+func TestLookup_OptionChoicesAndSuppression(t *testing.T) {
+	ResetRegistry()
+	Register(&Spec{
+		Name: "mycurl",
+		Options: []Option{
+			{Name: "-X", TakesArg: true, Choices: []string{"GET", "POST", "PUT", "DELETE"}},
+			{Name: "-m", TakesArg: true},
+		},
+	})
+
+	resultsChoices := Lookup("mycurl -X P")
+	foundPost := false
+	for _, r := range resultsChoices {
+		if r.Cmd == "mycurl -X POST" {
+			foundPost = true
+			break
+		}
+	}
+	if !foundPost {
+		t.Errorf("expected 'mycurl -X POST' choice, got %v", resultsChoices)
+	}
+
+	resultsSuppressed := Lookup("mycurl -m ")
+	if len(resultsSuppressed) != 0 {
+		t.Errorf("expected no fallback file suggestions for free-form flag -m, got %v", resultsSuppressed)
+	}
+}
+
+func TestLookup_NonFileCommands(t *testing.T) {
+	ResetRegistry()
+	for _, cmd := range []string{"curl", "ping", "kill"} {
+		results := Lookup(cmd + " ")
+		if len(results) != 0 {
+			t.Errorf("expected command %q to not default to file generator, got %v", cmd, results)
+		}
+	}
+}

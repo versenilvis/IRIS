@@ -58,6 +58,30 @@ func GetAliasesCopy() map[string]string {
 	return cp
 }
 
+var nonFileCommands = map[string]bool{
+	"curl": true, "wget": true, "ping": true, "traceroute": true, "host": true,
+	"dig": true, "nslookup": true, "telnet": true, "nc": true, "netcat": true,
+	"nmap": true, "ssh": true, "kill": true, "pkill": true, "killall": true,
+	"top": true, "htop": true, "btop": true, "ps": true, "echo": true,
+	"printf": true, "yes": true, "sleep": true, "clear": true, "reset": true,
+	"man": true, "info": true, "which": true, "whereis": true, "whatis": true,
+	"type": true, "uname": true, "uptime": true, "who": true, "whoami": true,
+	"id": true, "w": true,
+}
+
+func findOption(name string, opts []Option) *Option {
+	optName := name
+	if idx := strings.IndexByte(name, '='); idx != -1 {
+		optName = name[:idx]
+	}
+	for i := range opts {
+		if opts[i].Name == optName {
+			return &opts[i]
+		}
+	}
+	return nil
+}
+
 // Lookup finds matching suggestions for your input by looking at how many words you typed
 // it changes aliases to real commands, finds subcommands inside others, and runs generators for more suggestions
 // e.g. Lookup("git che") -> suggests "git checkout"
@@ -99,7 +123,11 @@ func Lookup(input string) []Suggestion {
 		return topLevelSuggestions("", aliases, abbrs)
 	}
 
-	tokens := Tokenize(input)
+	parsedTokens := TokenizeWithSpans(input)
+	tokens := make([]string, len(parsedTokens))
+	for i, t := range parsedTokens {
+		tokens[i] = t.Value
+	}
 	originalTokens := append([]string(nil), tokens...)
 	originalPrefix := ""
 	expandedPrefix := ""
@@ -216,15 +244,67 @@ func Lookup(input string) []Suggestion {
 		if strings.HasPrefix(partial, "-") {
 			return nil
 		}
+		if nonFileCommands[rootCmdName] {
+			return nil
+		}
 		spec = &Spec{Generator: FileGenerator()}
 	}
 
+	aliasWasExpanded := isAliasExpanded || (len(originalTokens) > 0 && len(tokens) > 0 && tokens[0] != originalTokens[0])
+
 	currentSubs, currentOpts, currentGen := spec.Subcommands, spec.Options, spec.Generator
 	depth := 1
+	rootToken := Token{Value: rootCmdName, Raw: rootCmdName}
+	if !aliasWasExpanded && len(parsedTokens) > 0 {
+		rootToken = parsedTokens[0]
+	}
+	subcommandTokens := []Token{rootToken}
+	posArgCount := 0
+	var activeOptForPartial *Option
 
 	for depth < len(tokens)-1 {
 		tok := tokens[depth]
-		if tok == "" || strings.HasPrefix(tok, "-") || strings.Contains(tok, "=") {
+		if tok == "" {
+			depth++
+			continue
+		}
+
+		if strings.HasPrefix(tok, "-") {
+			if strings.Contains(tok, "=") {
+				depth++
+				continue
+			}
+
+			opt := findOption(tok, currentOpts)
+			if opt == nil {
+				opt = findOption(tok, spec.Options)
+			}
+
+			if opt != nil && opt.ConsumesArg() {
+				if depth+1 == len(tokens)-1 {
+					activeOptForPartial = opt
+					depth++
+					break
+				}
+				depth += 2
+				continue
+			}
+
+			if opt == nil && depth+1 < len(tokens)-1 {
+				nextTok := tokens[depth+1]
+				isSub := false
+				for _, sub := range currentSubs {
+					if sub.Name == nextTok || slices.Contains(sub.Aliases, nextTok) {
+						isSub = true
+						break
+					}
+				}
+				if !isSub && !strings.HasPrefix(nextTok, "-") {
+					depth += 2
+					continue
+				}
+			}
+
 			depth++
 			continue
 		}
@@ -240,6 +320,9 @@ func Lookup(input string) []Suggestion {
 
 			if match {
 				currentSubs, currentOpts, currentGen = sub.Subcommands, sub.Options, sub.Generator
+				if depth < len(parsedTokens) {
+					subcommandTokens = append(subcommandTokens, parsedTokens[depth])
+				}
 				found = true
 				break
 			}
@@ -253,6 +336,8 @@ func Lookup(input string) []Suggestion {
 		if len(currentSubs) > 0 && (!isAliasExpanded || depth > aliasExpansionEnd) {
 			return nil
 		}
+		posArgCount++
+		depth++
 		break
 	}
 
@@ -260,10 +345,10 @@ func Lookup(input string) []Suggestion {
 
 	currentLimit := spec.MaxArgs
 	tempSubs := spec.Subcommands
-	for i := 1; i < depth; i++ {
-		tok := tokens[i]
+	for i := 1; i < len(subcommandTokens); i++ {
+		subName := subcommandTokens[i].Value
 		for _, sub := range tempSubs {
-			if sub.Name == tok {
+			if sub.Name == subName {
 				currentLimit = sub.MaxArgs
 				tempSubs = sub.Subcommands
 				break
@@ -271,25 +356,24 @@ func Lookup(input string) []Suggestion {
 		}
 	}
 
-	argCount := 0
 	for i := depth; i < len(tokens)-1; i++ {
 		t := tokens[i]
 		if t != "" && !strings.HasPrefix(t, "-") && !strings.Contains(t, "=") {
-			argCount++
+			posArgCount++
 		}
 	}
 
-	allowMoreArgs := currentLimit <= 0 || argCount < currentLimit
+	allowMoreArgs := currentLimit <= 0 || posArgCount < currentLimit
 
 	logger.Debugf("core query tokens: %v (partial: '%s')", tokens, partial)
-	logger.Debugf("core depth: %d, argCount: %d, limit: %d, allowMore: %v", depth, argCount, currentLimit, allowMoreArgs)
+	logger.Debugf("core depth: %d, posArgCount: %d, limit: %d, allowMore: %v", depth, posArgCount, currentLimit, allowMoreArgs)
 
 	prefixBuilder := strings.Builder{}
-	for i := 0; i < depth; i++ {
+	for i, tok := range subcommandTokens {
 		if i > 0 {
 			prefixBuilder.WriteByte(' ')
 		}
-		prefixBuilder.WriteString(tokens[i])
+		prefixBuilder.WriteString(tok.Raw)
 	}
 	prefix := prefixBuilder.String()
 
@@ -298,9 +382,43 @@ func Lookup(input string) []Suggestion {
 		if i > 0 {
 			linePrefixBuilder.WriteByte(' ')
 		}
-		linePrefixBuilder.WriteString(tokens[i])
+		if !aliasWasExpanded && i < len(parsedTokens) {
+			linePrefixBuilder.WriteString(parsedTokens[i].Raw)
+		} else {
+			linePrefixBuilder.WriteString(tokens[i])
+		}
 	}
 	linePrefix := linePrefixBuilder.String()
+
+	if activeOptForPartial != nil {
+		if len(activeOptForPartial.Choices) > 0 {
+			for _, choice := range activeOptForPartial.Choices {
+				if partial == "" || HasPrefix(choice, partial) {
+					results = append(results, Suggestion{
+						Cmd:      linePrefix + " " + choice,
+						Desc:     activeOptForPartial.Description,
+						Icon:     rootCmdName,
+						Priority: 90,
+					})
+				}
+			}
+			return results
+		}
+		if activeOptForPartial.Generator != nil {
+			genResults := activeOptForPartial.Generator(tokens, prefix, partial)
+			for _, g := range genResults {
+				results = append(results, Suggestion{
+					Cmd:      linePrefix + " " + g.Cmd,
+					Desc:     g.Desc,
+					Icon:     rootCmdName,
+					Priority: g.Priority,
+				})
+			}
+			return results
+		}
+		// option takes argument without choices or generator, suppress fallback file suggestions
+		return nil
+	}
 
 	if currentGen != nil && allowMoreArgs {
 		genPartial := partial
@@ -373,12 +491,12 @@ func Lookup(input string) []Suggestion {
 		for _, sub := range currentSubs {
 			if partial == "" || HasPrefix(sub.Name, partial) {
 				results = append(results, Suggestion{
-					Cmd: prefix + " " + sub.Name, Desc: sub.Description, Icon: rootCmdName, Priority: sub.Priority,
+					Cmd: linePrefix + " " + sub.Name, Desc: sub.Description, Icon: rootCmdName, Priority: sub.Priority,
 				})
 			}
 		}
 
-		if depth == 1 {
+		if len(subcommandTokens) == 1 {
 			if provider := alias.GetProvider(rootCmdName); provider != nil {
 				cwd := GetCWD()
 				for _, a := range provider.GetAliases(cwd) {
@@ -391,7 +509,7 @@ func Lookup(input string) []Suggestion {
 							priority = 65
 						}
 						results = append(results, Suggestion{
-							Cmd:      prefix + " " + a.Name,
+							Cmd:      linePrefix + " " + a.Name,
 							Desc:     "Alias for: " + a.Expansion,
 							Icon:     rootCmdName,
 							Priority: priority,
@@ -406,7 +524,11 @@ func Lookup(input string) []Suggestion {
 	usedOpts := make(map[string]bool)
 	for _, t := range tokens {
 		if strings.HasPrefix(t, "-") {
-			usedOpts[t] = true
+			optName := t
+			if idx := strings.IndexByte(t, '='); idx != -1 {
+				optName = t[:idx]
+			}
+			usedOpts[optName] = true
 		}
 	}
 	for _, opt := range currentOpts {

@@ -37,6 +37,17 @@ type Option struct {
 	Name        string
 	Description string
 	Priority    int
+	TakesArg    bool
+	ArgName     string
+	Choices     []string
+	Generator   GeneratorFunc
+}
+
+func (o *Option) ConsumesArg() bool {
+	if o == nil {
+		return false
+	}
+	return o.TakesArg || len(o.Choices) > 0 || o.Generator != nil
 }
 
 // Suggestion represents an item in the suggestion menu
