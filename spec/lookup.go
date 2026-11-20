@@ -100,6 +100,10 @@ func findOptionOrAttached(name string, opts []Option) (*Option, string, bool) {
 // e.g. Lookup("git che") -> suggests "git checkout"
 // e.g. Lookup("git checkout ") -> suggests branch names via generator
 func Lookup(input string) []Suggestion {
+	return lookupInternal(input, false)
+}
+
+func lookupInternal(input string, inSubshell bool) []Suggestion {
 	shellAliasesMu.RLock()
 	needsAliasScan := shell.Current != nil && !hasLiveAliases
 	needsAbbrScan := shell.Current != nil && !hasLiveAbbrs
@@ -140,8 +144,11 @@ func Lookup(input string) []Suggestion {
 	if pctx.InHeredoc {
 		return nil
 	}
+	if pctx.InSubshell || pctx.SubshellDepth > 0 {
+		inSubshell = true
+	}
 	if pctx.LeadingText != "" && pctx.RestSegment != input {
-		inner := Lookup(pctx.RestSegment)
+		inner := lookupInternal(pctx.RestSegment, inSubshell)
 		for i := range inner {
 			inner[i].Cmd = pctx.LeadingText + inner[i].Cmd
 		}
@@ -615,6 +622,9 @@ func Lookup(input string) []Suggestion {
 				} else {
 					optPriority = 10
 				}
+			}
+			if inSubshell && opt.MachineOutput {
+				optPriority += 60
 			}
 			results = append(results, Suggestion{
 				Cmd: linePrefix + " " + opt.Name, Desc: opt.Description, Icon: rootCmdName, Priority: optPriority,

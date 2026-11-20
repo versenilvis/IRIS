@@ -699,3 +699,99 @@ func TestLookup_OptionalAndAttachedOption(t *testing.T) {
 		}
 	})
 }
+
+func TestLookup_SubshellMachineOutputBoost(t *testing.T) {
+	Register(&Spec{
+		Name: "lsof",
+		Options: []Option{
+			{Name: "-t", Priority: 85, MachineOutput: true},
+			{Name: "-i", Priority: 90},
+			{Name: "-p", Priority: 80},
+		},
+	})
+	Register(&Spec{
+		Name: "docker",
+		Subcommands: []Subcommand{
+			{
+				Name: "ps",
+				Options: []Option{
+					{Name: "-a", Priority: 70},
+					{Name: "-q", Priority: 70, MachineOutput: true},
+				},
+			},
+		},
+	})
+
+	// top-level priorities
+	topLsof := Lookup("lsof -")
+	var topPriorityT int
+	for _, s := range topLsof {
+		if strings.HasSuffix(s.Cmd, "-t") {
+			topPriorityT = s.Priority
+			break
+		}
+	}
+
+	topDocker := Lookup("docker ps -")
+	var topPriorityQ int
+	for _, s := range topDocker {
+		if strings.HasSuffix(s.Cmd, "-q") {
+			topPriorityQ = s.Priority
+			break
+		}
+	}
+
+	// 3 different outer commands in subshell
+	subCommands := []struct {
+		name       string
+		query      string
+		targetFlag string
+		basePrio   int
+	}{
+		{"kill subshell", "kill -9 $(lsof -", "-t", topPriorityT},
+		{"rm subshell", "rm $(lsof -", "-t", topPriorityT},
+		{"docker rm subshell", "docker rm $(docker ps -", "-q", topPriorityQ},
+	}
+
+	for _, sc := range subCommands {
+		t.Run(sc.name, func(t *testing.T) {
+			res := Lookup(sc.query)
+			if len(res) == 0 {
+				t.Fatalf("expected suggestions for %q", sc.query)
+			}
+			found := false
+			for _, s := range res {
+				if strings.HasSuffix(s.Cmd, sc.targetFlag) {
+					found = true
+					if s.Priority <= sc.basePrio {
+						t.Errorf("%q flag %q priority = %d, want > %d", sc.query, sc.targetFlag, s.Priority, sc.basePrio)
+					}
+					break
+				}
+			}
+			if !found {
+				t.Errorf("%q missing target flag %q", sc.query, sc.targetFlag)
+			}
+		})
+	}
+
+	// prefix filter isolation: $(lsof -p must not suggest -t
+	t.Run("prefix isolation preserves filter over boost", func(t *testing.T) {
+		res := Lookup("kill -9 $(lsof -p")
+		for _, s := range res {
+			if strings.HasSuffix(s.Cmd, "-t") {
+				t.Errorf("prefix -p leaked boosted flag -t: %v", s.Cmd)
+			}
+		}
+	})
+
+	// deduplication: already typed flag is not suggested again
+	t.Run("already typed flag is not suggested again", func(t *testing.T) {
+		res := Lookup("kill -9 $(lsof -t -")
+		for _, s := range res {
+			if strings.HasSuffix(s.Cmd, "-t") {
+				t.Errorf("already typed -t suggested again: %v", s.Cmd)
+			}
+		}
+	})
+}

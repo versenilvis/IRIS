@@ -55,7 +55,7 @@ func init() {
 			{Name: "-f", Description: "full format"},
 			{Name: "-u", Description: "by user"},
 			{Name: "aux", Description: "all + user + x"},
-			{Name: "-o", Description: "custom format"},
+			{Name: "-o", Description: "custom format", MachineOutput: true},
 			{Name: "--pid", Description: "filter by PID"},
 			{Name: "--sort", Description: "sort by field"},
 		},

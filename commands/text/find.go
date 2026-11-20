@@ -31,7 +31,7 @@ func init() {
 			{Name: "-execdir", Description: "exec in matched dir"},
 			{Name: "-delete", Description: "delete matched files"},
 			{Name: "-print", Description: "print matched paths"},
-			{Name: "-print0", Description: "null-terminated output"},
+			{Name: "-print0", Description: "null-terminated output", MachineOutput: true},
 			{Name: "-empty", Description: "match empty files/dirs"},
 			{Name: "-perm", Description: "match by permissions"},
 			{Name: "-user", Description: "match by owner"},

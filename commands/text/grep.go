@@ -15,7 +15,7 @@ func init() {
 			{Name: "-i", Description: "ignore case"},
 			{Name: "-n", Description: "show line numbers"},
 			{Name: "-v", Description: "invert match"},
-			{Name: "-l", Description: "show filenames only"},
+			{Name: "-l", Description: "show filenames only", MachineOutput: true},
 			{Name: "-L", Description: "files without match"},
 			{Name: "-c", Description: "count matching lines"},
 			{Name: "-E", Description: "extended regex (egrep)"},

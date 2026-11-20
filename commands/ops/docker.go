@@ -90,7 +90,7 @@ func init() {
 				Description: "list containers",
 				Options: []spec.Option{
 					{Name: "-a", Description: "show all"},
-					{Name: "-q", Description: "only show IDs"},
+					{Name: "-q", Description: "only show IDs", MachineOutput: true},
 					{Name: "--format", Description: "format output"},
 					{Name: "--filter", Description: "filter by condition"},
 				},
@@ -179,7 +179,7 @@ func init() {
 				Description: "list images",
 				Options: []spec.Option{
 					{Name: "-a", Description: "show all"},
-					{Name: "-q", Description: "only IDs"},
+					{Name: "-q", Description: "only IDs", MachineOutput: true},
 					{Name: "--format", Description: "format output"},
 				},
 			},

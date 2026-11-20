@@ -416,7 +416,7 @@ func init() {
 				},
 				Options: []spec.Option{
 					{Name: "--stat", Description: "diffstat only"},
-					{Name: "--name-only", Description: "filenames only"},
+					{Name: "--name-only", Description: "filenames only", MachineOutput: true},
 				},
 			},
 			{
