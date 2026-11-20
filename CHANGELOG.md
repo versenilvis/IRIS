@@ -2,6 +2,70 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.8.1](https://github.com/versenilvis/iris/releases/tag/v0.8.1) - 2026-11-20
+
+### Features
+
+- Boost prefix-matched spec suggestions in history mode ([#193](https://github.com/versenilvis/iris/issues/193)) ([9a2f7a](https://github.com/versenilvis/iris/commit/9a2f7a4a7c6005cec406db443e35d66c92bef5ae))
+
+## [v0.8.0](https://github.com/versenilvis/iris/releases/tag/v0.8.0) - 2026-11-07
+
+### Bug fixes
+
+- Stop infinitely suggesting the same argument w/ self-referencing aliases ([#189](https://github.com/versenilvis/iris/issues/189)) ([d9402b](https://github.com/versenilvis/iris/commit/d9402b392bab507a4c275587efd2ebdb082750eb))
+
+### Features
+
+- Smart input, spec generator, and on-demand ai ([#191](https://github.com/versenilvis/iris/issues/191)) ([a7ad70](https://github.com/versenilvis/iris/commit/a7ad70a2cefbf70383d024f7eb0aa9fa9445674c))
+
+## [v0.7.6](https://github.com/versenilvis/iris/releases/tag/v0.7.6) - 2026-10-29
+
+### Bug fixes
+
+- Honor expand-alias in the suggestion menu ([#188](https://github.com/versenilvis/iris/issues/188)) ([42feeb](https://github.com/versenilvis/iris/commit/42feeb179398e7c614e625d26e8d516bb9b1b50a))
+
+## [v0.7.5](https://github.com/versenilvis/iris/releases/tag/v0.7.5) - 2026-10-27
+
+### Bug fixes
+
+- Prevent bottom-row menu clearing from erasing commands ([#180](https://github.com/versenilvis/iris/issues/180)) ([31d2cf](https://github.com/versenilvis/iris/commit/31d2cfdb7091430d5f84d43344df62c02ff1b5a5))
+- Load fish integration with eval so autostart runs ([#185](https://github.com/versenilvis/iris/issues/185)) ([f94cab](https://github.com/versenilvis/iris/commit/f94cabecfeff7d8da3ca587dfebbc6a0938a1156))
+- Keep bash bracketed paste working ([#184](https://github.com/versenilvis/iris/issues/184)) ([83c57b](https://github.com/versenilvis/iris/commit/83c57ba41abc9a365d643313c6c94fc6e868ccfa))
+- Support Kitty keyboard protocol and prevent command active freeze ([#186](https://github.com/versenilvis/iris/issues/186)) ([3b7678](https://github.com/versenilvis/iris/commit/3b7678f83462fedf4960eae9560fd6d5c6c2ba7b))
+
+## [v0.7.4](https://github.com/versenilvis/iris/releases/tag/v0.7.4) - 2026-10-17
+
+### Bug fixes
+
+- Prevent IRIS autocomplete overlay from drawing over command text (also cleanup ghost text) ([#178](https://github.com/versenilvis/iris/issues/178)) ([4c7d66](https://github.com/versenilvis/iris/commit/4c7d665e0fcde4089f8a33f760510195d39dd414))
+
+### Documentation
+
+- Replace fixed dimensions with fluid width ([#177](https://github.com/versenilvis/iris/issues/177)) ([38215d](https://github.com/versenilvis/iris/commit/38215d7a0c4f952c01a52f6101d00543fc9edff6))
+
+### Features
+
+- Always enable path completion even if a spec isn't registered ([#176](https://github.com/versenilvis/iris/issues/176)) ([96597b](https://github.com/versenilvis/iris/commit/96597b495b2aba305b0687e9460b06fab0a44208))
+
+## [v0.7.3](https://github.com/versenilvis/iris/releases/tag/v0.7.3) - 2026-10-09
+
+### Features
+
+- Extract and sync aliases dynamically via IPC ([#173](https://github.com/versenilvis/iris/issues/173)) ([55fc61](https://github.com/versenilvis/iris/commit/55fc612e40934ab31b9894f4f13e3e2708b4b7aa))
+- User-defined completion specs and refactor cli commands ([#174](https://github.com/versenilvis/iris/issues/174)) ([66bcd9](https://github.com/versenilvis/iris/commit/66bcd95b53871ab2b714d75dc9c369a1ee849b45))
+
+## [v0.7.2](https://github.com/versenilvis/iris/releases/tag/v0.7.2) - 2026-10-05
+
+### Bug fixes
+
+- Complete make targets without duplicated prefix ([#168](https://github.com/versenilvis/iris/issues/168)) ([492846](https://github.com/versenilvis/iris/commit/49284651046099e224c23b977c1cf2925a231aeb))
+- Prevent duplicate fnm multishell entries in PATH ([#171](https://github.com/versenilvis/iris/issues/171)) ([587f91](https://github.com/versenilvis/iris/commit/587f91d98a9fddc2a4fe5b0995246e0fbc45ee3a))
+- Skip autostart when command is provided via -c ([#172](https://github.com/versenilvis/iris/issues/172)) ([c2a692](https://github.com/versenilvis/iris/commit/c2a692dc7d3224e17d2076d1f41610a2a6aac7db))
+
+### Features
+
+- Complete pnpm scripts directly ([#165](https://github.com/versenilvis/iris/issues/165)) ([40256d](https://github.com/versenilvis/iris/commit/40256d5c9d37ae604ebd17e52fe444decd96c757))
+
 ## [v0.7.1](https://github.com/versenilvis/iris/releases/tag/v0.7.1) - 2026-09-26
 
 ### Features

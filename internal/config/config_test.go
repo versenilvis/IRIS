@@ -17,6 +17,9 @@ func TestDefaultConfigAndState(t *testing.T) {
 	if cfg.Core.ShellLogin {
 		t.Errorf("expected login shell to be disabled by default")
 	}
+	if cfg.Core.AutoClose {
+		t.Errorf("expected auto-close to be disabled by default")
+	}
 	if cfg.UI.MaxSuggestions != 100 {
 		t.Errorf("expected suggestions 100, got %d", cfg.UI.MaxSuggestions)
 	}
@@ -130,6 +133,7 @@ model = "qwen-2.5-coder-32b"
 	}
 
 	t.Setenv("IRIS_CORE_DEBUG", "true")
+	t.Setenv("IRIS_CORE_AUTO_CLOSE", "true")
 	t.Setenv("IRIS_CORE_SHELL", "fish")
 	t.Setenv("IRIS_CORE_MODE", "history")
 	t.Setenv("IRIS_UI_GHOST_TEXT", "0")
@@ -148,6 +152,9 @@ model = "qwen-2.5-coder-32b"
 
 	if !cfg.Core.Debug {
 		t.Errorf("expected debug to be true")
+	}
+	if !cfg.Core.AutoClose {
+		t.Errorf("expected auto-close to be true from env")
 	}
 	if !cfg.Core.ShellLogin {
 		t.Errorf("expected login shell to be enabled from TOML")
@@ -320,6 +327,39 @@ func TestMatchKey(t *testing.T) {
 		{[]byte("\x1b[97;4u"), "ctrl+a", true, 7},
 		{[]byte("\x1b[106;4U"), "ctrl+j", false, 0},
 		{[]byte("\x1b[106u"), "ctrl+j", false, 0},
+		{[]byte("\x1b[A"), "up", true, 3},
+		{[]byte("\x1bOA"), "up", true, 3},
+		{[]byte("\x1b[1;1A"), "up", true, 6},
+		{[]byte("\x1b[1A"), "up", true, 4},
+		{[]byte("\x1b[57352u"), "up", true, 8},
+		{[]byte("\x1b[57318u"), "up", true, 8},
+		{[]byte("\x1b[57352;1u"), "up", true, 10},
+		{[]byte("\x1b[57352;1:1u"), "up", true, 12},
+		{[]byte("\x1b[57352:3u"), "up", false, 0},
+		{[]byte("\x1b[B"), "down", true, 3},
+		{[]byte("\x1bOB"), "down", true, 3},
+		{[]byte("\x1b[1;1B"), "down", true, 6},
+		{[]byte("\x1b[57353u"), "down", true, 8},
+		{[]byte("\x1b[57319u"), "down", true, 8},
+		{[]byte("\x1b[C"), "right", true, 3},
+		{[]byte("\x1bOC"), "right", true, 3},
+		{[]byte("\x1b[1;1C"), "right", true, 6},
+		{[]byte("\x1b[57351u"), "right", true, 8},
+		{[]byte("\x1b[57320u"), "right", true, 8},
+		{[]byte("\x1b[D"), "left", true, 3},
+		{[]byte("\x1bOD"), "left", true, 3},
+		{[]byte("\x1b[1;1D"), "left", true, 6},
+		{[]byte("\x1b[57350u"), "left", true, 8},
+		{[]byte("\x1b[57321u"), "left", true, 8},
+		{[]byte("\x1b[Z"), "shift+tab", true, 3},
+		{[]byte("\x1b[1;2Z"), "shift+tab", true, 6},
+		{[]byte("\x1b[9;2u"), "shift+tab", true, 6},
+		{[]byte("\x1b[9;2:1u"), "shift+tab", true, 8},
+		{[]byte("\x1b[9;2:3u"), "shift+tab", false, 0},
+		{[]byte("\x1b[9u"), "tab", true, 4},
+		{[]byte("\x1b[9;1u"), "tab", true, 6},
+		{[]byte("\x1b[9;1:1u"), "tab", true, 8},
+		{[]byte("\x1b[9;2u"), "tab", false, 0},
 	}
 
 	for _, tt := range tests {
@@ -327,6 +367,13 @@ func TestMatchKey(t *testing.T) {
 		if m != tt.matched || c != tt.consumed {
 			t.Errorf("MatchKey(%v, %q) = (%v, %d); want (%v, %d)", tt.input, tt.expected, m, c, tt.matched, tt.consumed)
 		}
+	}
+
+	if isRel, c := IsKeyRelease([]byte("\x1b[57352:3u")); !isRel || c != 10 {
+		t.Errorf("IsKeyRelease(\\x1b[57352:3u) = (%v, %d); want (true, 10)", isRel, c)
+	}
+	if isRel, _ := IsKeyRelease([]byte("\x1b[57352u")); isRel {
+		t.Errorf("IsKeyRelease(\\x1b[57352u) should be false")
 	}
 }
 
@@ -434,5 +481,49 @@ func TestGhostTextEnvAcceptsBoolAndInt(t *testing.T) {
 				t.Errorf("IRIS_UI_GHOST_TEXT=%q: got %d, want %d", val, cfg.UI.GhostText, want)
 			}
 		})
+	}
+}
+
+func TestValidateAIFixKeybinding(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Keybindings.GetAIToggle() != "" {
+		t.Errorf("expected default ai-toggle keybinding to be empty, got %q", cfg.Keybindings.GetAIToggle())
+	}
+
+	for _, valid := range []string{"ctrl+f", "ctrl+x", "shift+tab", "tab", "up", "none", "off", ""} {
+		cfg.Keybindings.AIToggle = valid
+		if err := validate(cfg); err != nil {
+			t.Errorf("expected keybinding %q to be valid, got error: %v", valid, err)
+		}
+	}
+
+	for _, invalid := range []string{"ctrl+m", "enter", "cr", "return", "invalid_combo"} {
+		cfg.Keybindings.AIToggle = invalid
+		if err := validate(cfg); err == nil {
+			t.Errorf("expected keybinding %q to be rejected", invalid)
+		}
+	}
+}
+
+func TestAIConfig_IsAuto(t *testing.T) {
+	aiCfg := AIConfig{Enabled: true}
+	// with no keybinding, auto is true
+	if !aiCfg.IsAuto("") {
+		t.Errorf("expected auto to be true when keybinding is empty")
+	}
+	// with keybinding, auto is false
+	if aiCfg.IsAuto("ctrl+x") {
+		t.Errorf("expected auto to be false when keybinding is set")
+	}
+	// explicit override
+	f := false
+	aiCfg.Auto = &f
+	if aiCfg.IsAuto("") {
+		t.Errorf("expected auto to be false when explicitly overridden to false")
+	}
+	tr := true
+	aiCfg.Auto = &tr
+	if !aiCfg.IsAuto("ctrl+x") {
+		t.Errorf("expected auto to be true when explicitly overridden to true")
 	}
 }

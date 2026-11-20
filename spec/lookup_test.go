@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/versenilvis/iris/internal/config"
 	"github.com/versenilvis/iris/spec/alias"
 )
 
@@ -158,6 +159,50 @@ func TestLookup_AliasFileGenerator(t *testing.T) {
 		if !strings.HasPrefix(r.Cmd, "nvim ") {
 			t.Errorf("expected suggestion to start with 'nvim ', got %q", r.Cmd)
 		}
+	}
+}
+
+func TestLookup_AliasExpansionFollowsConfig(t *testing.T) {
+	ResetRegistry()
+	ShellAliases = map[string]string{"cat": "/opt/homebrew/bin/bat"}
+	t.Cleanup(func() {
+		ShellAliases = map[string]string{}
+		config.Init(config.DefaultConfig())
+	})
+
+	cfg := config.DefaultConfig()
+	cfg.Core.ExpandAlias = false
+	config.Init(cfg)
+
+	results := Lookup("cat ")
+	if len(results) == 0 {
+		t.Fatal("expected file suggestions for 'cat '")
+	}
+	for _, r := range results {
+		if !strings.HasPrefix(r.Cmd, "cat ") {
+			t.Fatalf("expected suggestion to keep the typed alias 'cat', got %q", r.Cmd)
+		}
+	}
+}
+
+func TestLookup_AliasExpansionDoesNotRepeat(t *testing.T) {
+	originalRegistry, originalConfig := Registry, config.Get()
+	t.Cleanup(func() {
+		Registry = originalRegistry
+		config.Init(originalConfig)
+		ResetLiveAliases()
+	})
+	config.Init(config.DefaultConfig())
+	ResetRegistry()
+	SetLiveAliases(map[string]string{"ls": "ls --color=auto"})
+	Register(&Spec{
+		Name:    "ls",
+		Options: []Option{{Name: "--help"}},
+	})
+
+	results := Lookup("ls --color=auto ")
+	if len(results) != 1 || results[0].Cmd != "ls --color=auto --help" {
+		t.Fatalf("expected completion without repeated alias flags, got %v", results)
 	}
 }
 
@@ -390,3 +435,52 @@ func TestLookup_RealGitProvider(t *testing.T) {
 	}
 }
 
+func TestLiveAliasesAndAbbrs(t *testing.T) {
+	ResetLiveAliases()
+	t.Cleanup(ResetLiveAliases)
+
+	SetLiveAliases(map[string]string{
+		"livealias": "git status",
+	})
+	SetLiveAbbrs(map[string]string{
+		"liveabbr": "git checkout",
+	})
+
+	if val, ok := GetAlias("livealias"); !ok || val != "git status" {
+		t.Errorf("GetAlias('livealias') = %q, %v; want 'git status', true", val, ok)
+	}
+
+	aliases := GetAliasesCopy()
+	if aliases["livealias"] != "git status" {
+		t.Errorf("GetAliasesCopy()['livealias'] = %q; want 'git status'", aliases["livealias"])
+	}
+
+	results := Lookup("livea")
+	found := false
+	for _, r := range results {
+		if r.Cmd == "livealias" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("expected 'livealias' in suggestions for 'livea', got: %v", results)
+	}
+
+	abbrResults := Lookup("liveab")
+	foundAbbr := false
+	for _, r := range abbrResults {
+		if r.Cmd == "liveabbr" {
+			foundAbbr = true
+			break
+		}
+	}
+	if !foundAbbr {
+		t.Errorf("expected 'liveabbr' in suggestions for 'liveab', got: %v", abbrResults)
+	}
+
+	ResetLiveAliases()
+	if _, ok := GetAlias("livealias"); ok {
+		t.Errorf("expected livealias to be removed after ResetLiveAliases")
+	}
+}

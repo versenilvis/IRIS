@@ -31,12 +31,12 @@ func NewAnchor(candidates []string, buffer string) Anchor {
 	for _, c := range candidates {
 		cTrim := strings.TrimSpace(c)
 		lowerC := strings.ToLower(cTrim)
-		// tier 1: candidate starts with buffer and continues past it
-		if len(lowerC) > len(lowerBuf) && strings.HasPrefix(lowerC, lowerBuf) {
+		// tier 1: candidate starts with buffer
+		if len(lowerC) >= len(lowerBuf) && strings.HasPrefix(lowerC, lowerBuf) {
 			return Anchor{buffer: buffer, prefix: buffer}
 		}
 		// tier 2: first word matches an existing command
-		if !headKnown && head != "" && lowerC != lowerBuf && strings.ToLower(commandWord(cTrim)) == head {
+		if !headKnown && head != "" && strings.ToLower(commandWord(cTrim)) == head {
 			headKnown = true
 		}
 	}
@@ -52,9 +52,9 @@ func (a Anchor) Allows(cmd string) bool {
 	lowerCmd := strings.ToLower(cmdTrim)
 	switch {
 	case a.prefix != "":
-		return len(lowerCmd) > len(a.prefix) && strings.HasPrefix(lowerCmd, strings.ToLower(a.prefix))
+		return len(lowerCmd) >= len(a.prefix) && strings.HasPrefix(lowerCmd, strings.ToLower(a.prefix))
 	case a.head != "":
-		return lowerCmd != strings.ToLower(a.buffer) && strings.ToLower(commandWord(cmdTrim)) == a.head
+		return strings.ToLower(commandWord(cmdTrim)) == a.head
 	default:
 		return true
 	}

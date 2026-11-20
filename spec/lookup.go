@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/versenilvis/iris/integration/shell"
+	"github.com/versenilvis/iris/internal/config"
 	"github.com/versenilvis/iris/internal/logger"
 	"github.com/versenilvis/iris/spec/alias"
 )
@@ -15,7 +16,32 @@ var (
 	ShellAliases   = map[string]string{}
 	ShellAbbrs     = map[string]string{}
 	shellAliasesMu sync.RWMutex
+	hasLiveAliases bool
+	hasLiveAbbrs   bool
 )
+
+func SetLiveAliases(aliases map[string]string) {
+	shellAliasesMu.Lock()
+	ShellAliases = aliases
+	hasLiveAliases = true
+	shellAliasesMu.Unlock()
+}
+
+func SetLiveAbbrs(abbrs map[string]string) {
+	shellAliasesMu.Lock()
+	ShellAbbrs = abbrs
+	hasLiveAbbrs = true
+	shellAliasesMu.Unlock()
+}
+
+func ResetLiveAliases() {
+	shellAliasesMu.Lock()
+	hasLiveAliases = false
+	hasLiveAbbrs = false
+	ShellAliases = map[string]string{}
+	ShellAbbrs = map[string]string{}
+	shellAliasesMu.Unlock()
+}
 
 func GetAlias(name string) (string, bool) {
 	shellAliasesMu.RLock()
@@ -37,15 +63,30 @@ func GetAliasesCopy() map[string]string {
 // e.g. Lookup("git che") -> suggests "git checkout"
 // e.g. Lookup("git checkout ") -> suggests branch names via generator
 func Lookup(input string) []Suggestion {
-	if shell.Current != nil {
-		aliases := shell.Current.ScanAliases()
-		abbrs := map[string]string{}
-		if scanner, ok := shell.Current.(shell.AbbrScanner); ok {
-			abbrs = scanner.ScanAbbrs()
+	shellAliasesMu.RLock()
+	needsAliasScan := shell.Current != nil && !hasLiveAliases
+	needsAbbrScan := shell.Current != nil && !hasLiveAbbrs
+	shellAliasesMu.RUnlock()
+
+	// fallback to static file scan before live shell IPC arrives
+	if needsAliasScan || needsAbbrScan {
+		var aliases map[string]string
+		if needsAliasScan {
+			aliases = shell.Current.ScanAliases()
+		}
+		var abbrs map[string]string
+		if needsAbbrScan {
+			if scanner, ok := shell.Current.(shell.AbbrScanner); ok {
+				abbrs = scanner.ScanAbbrs()
+			}
 		}
 		shellAliasesMu.Lock()
-		ShellAliases = aliases
-		ShellAbbrs = abbrs
+		if needsAliasScan && !hasLiveAliases {
+			ShellAliases = aliases
+		}
+		if needsAbbrScan && !hasLiveAbbrs {
+			ShellAbbrs = abbrs
+		}
 		shellAliasesMu.Unlock()
 	}
 
@@ -78,13 +119,18 @@ func Lookup(input string) []Suggestion {
 	// only expand when there's a trailing space — i.e. the user has committed
 	// to the alias name and is now typing arguments (tokens last elem == "")
 	hasTrailingSpace := len(tokens) > 0 && tokens[len(tokens)-1] == ""
-	if hasTrailingSpace || len(tokens) > 1 {
+	if config.Get().Core.ExpandAlias && (hasTrailingSpace || len(tokens) > 1) {
 		if target, ok := aliases[tokens[0]]; ok {
 			aliasTokens := Tokenize(target)
 			if len(aliasTokens) > 0 && aliasTokens[len(aliasTokens)-1] == "" {
 				aliasTokens = aliasTokens[:len(aliasTokens)-1]
 			}
-			tokens = append(aliasTokens, tokens[1:]...)
+			// The wrapper may already have expanded a self-referencing alias (e.g alias ls="ls
+			// --color=auto"), so we don't want to suggest infinitely
+			alreadyExpanded := len(tokens) >= len(aliasTokens) && slices.Equal(tokens[:len(aliasTokens)], aliasTokens)
+			if !alreadyExpanded {
+				tokens = append(aliasTokens, tokens[1:]...)
+			}
 		}
 	}
 
@@ -157,9 +203,9 @@ func Lookup(input string) []Suggestion {
 
 	rootCmdName := tokens[0]
 	spec, exists := Registry[rootCmdName]
+	partial := tokens[len(tokens)-1]
 	logger.Debugf("core lookup tokens: %v, registry exists: %v", tokens, exists)
 	if !exists {
-		partial := tokens[len(tokens)-1]
 		args := tokens[1:]
 		if len(args) > 0 && args[len(args)-1] == partial {
 			args = args[:len(args)-1]
@@ -167,7 +213,10 @@ func Lookup(input string) []Suggestion {
 		if cobSugg := QueryCobraComplete(rootCmdName, args, partial); len(cobSugg) > 0 {
 			return cobSugg
 		}
-		return nil
+		if strings.HasPrefix(partial, "-") {
+			return nil
+		}
+		spec = &Spec{Generator: FileGenerator()}
 	}
 
 	currentSubs, currentOpts, currentGen := spec.Subcommands, spec.Options, spec.Generator
@@ -230,7 +279,6 @@ func Lookup(input string) []Suggestion {
 		}
 	}
 
-	partial := tokens[len(tokens)-1]
 	allowMoreArgs := currentLimit <= 0 || argCount < currentLimit
 
 	logger.Debugf("core query tokens: %v (partial: '%s')", tokens, partial)
@@ -396,7 +444,7 @@ func topLevelSuggestions(query string, aliases, abbrs map[string]string) []Sugge
 	for name, target := range aliases {
 		if !seen[name] && (query == "" || HasPrefix(name, query)) {
 			results = append(results, Suggestion{
-				Cmd: name, Desc: target, Icon: "alias",
+				Cmd: name, Desc: target, Icon: "alias", Source: "alias",
 			})
 			seen[name] = true
 		}

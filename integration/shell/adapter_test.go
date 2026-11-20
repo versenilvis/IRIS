@@ -243,3 +243,83 @@ func TestPrepareSelectSequenceUsesReplaceLine(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanChildEnv(t *testing.T) {
+	inputEnv := []string{
+		"USER=test",
+		"FNM_MULTISHELL_PATH=/Users/user/.local/state/fnm_multishells/5487_123/bin",
+		"PATH=/Users/user/.local/state/fnm_multishells/5487_123/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/bin",
+	}
+
+	got := CleanChildEnv(inputEnv, 13, 9999)
+
+	var hasFnmVar bool
+	var pathVal string
+	var hasFd, hasPid bool
+
+	for _, e := range got {
+		if e == "FNM_MULTISHELL_PATH" || len(e) > 19 && e[:19] == "FNM_MULTISHELL_PATH=" {
+			hasFnmVar = true
+		}
+		if len(e) > 5 && e[:5] == "PATH=" {
+			pathVal = e[5:]
+		}
+		if e == "IRIS_FD=13" {
+			hasFd = true
+		}
+		if e == "IRIS_PID=9999" {
+			hasPid = true
+		}
+	}
+
+	if hasFnmVar {
+		t.Errorf("CleanChildEnv must unset FNM_MULTISHELL_PATH, got: %v", got)
+	}
+	if !hasFd || !hasPid {
+		t.Errorf("CleanChildEnv must include IRIS_FD=13 and IRIS_PID=9999, got: %v", got)
+	}
+	wantPath := "/usr/local/bin:/usr/bin:/bin"
+	if pathVal != wantPath {
+		t.Errorf("CleanChildEnv PATH = %q; want %q", pathVal, wantPath)
+	}
+}
+
+func TestParsePosixAliasDump(t *testing.T) {
+	dump := `alias run-help=man
+alias which-command=whence
+alias gst='git status'
+alias -g G='| grep'
+alias -- mycmd='echo 1'
+alias gwip='git add -A && git commit -m '\''WIP'\'''
+alias zsh_wip='git add -A && git commit -m '\''WIP'\'
+alias ansi=$'echo \'hi\nthere\''
+alias multiline='echo '\''hello
+world'\'''
+alias dev='cd ~/dev; ls'
+`
+	got := ParsePosixAliasDump(dump)
+
+	want := map[string]string{
+		"run-help":      "man",
+		"which-command": "whence",
+		"gst":           "git status",
+		"G":             "| grep",
+		"mycmd":         "echo 1",
+		"gwip":          "git add -A && git commit -m 'WIP'",
+		"zsh_wip":       "git add -A && git commit -m 'WIP'",
+		"ansi":          "echo 'hi\nthere'",
+		"multiline":     "echo 'hello\nworld'",
+		"dev":           "cd ~/dev; ls",
+	}
+
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("ParsePosixAliasDump() key %q = %q; want %q", k, got[k], w)
+		}
+	}
+
+	if len(got) != len(want) {
+		t.Errorf("ParsePosixAliasDump() got %d keys; want %d", len(got), len(want))
+	}
+}
+

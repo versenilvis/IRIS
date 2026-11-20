@@ -66,6 +66,7 @@ func TestPredictionShowsHintAndExpandsOnRightArrow(t *testing.T) {
 
 func TestPredictionUnrelatedInputDoesNotShowOrExpand(t *testing.T) {
 	home := predictionHome(t)
+	_ = os.Remove(filepath.Join(home, "justfile"))
 	term := startIn(t, home, "IRIS_CORE_MODE=history")
 	defer func() { _ = term.Close() }()
 

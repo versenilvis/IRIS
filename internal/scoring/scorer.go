@@ -31,10 +31,10 @@ type ScoreConfig struct {
 }
 
 var DefaultScoreConfig = ScoreConfig{
-	WeightBasePriority: 0.20,
-	WeightContextBonus: 0.20,
-	WeightFrecency:     0.20,
-	WeightTransition:   0.20,
+	WeightBasePriority: 0.30,
+	WeightContextBonus: 0.25,
+	WeightFrecency:     0.15,
+	WeightTransition:   0.10,
 	WeightMatchQuality: 0.20,
 }
 
@@ -110,6 +110,9 @@ func ScoreWithConfig(suggestions []spec.Suggestion, signals SignalSet, config Sc
 		if scored[i].Score != scored[j].Score {
 			return scored[i].Score > scored[j].Score
 		}
+		if scored[i].Breakdown.MatchQuality != scored[j].Breakdown.MatchQuality {
+			return scored[i].Breakdown.MatchQuality > scored[j].Breakdown.MatchQuality
+		}
 		if scored[i].Breakdown.Transition != scored[j].Breakdown.Transition {
 			return scored[i].Breakdown.Transition > scored[j].Breakdown.Transition
 		}
@@ -169,7 +172,7 @@ func basePriorityFor(s spec.Suggestion) int {
 	}
 
 	switch s.Source {
-	case "spec", "abbr":
+	case "spec", "abbr", "alias":
 		return 60
 	case "ai":
 		if s.Confidence > 0 {
@@ -199,7 +202,7 @@ func matchQualityScore(cmd, query string) int {
 		return 100
 	}
 	if cmd == query {
-		return 100
+		return 200
 	}
 	if strings.HasPrefix(cmd, query) {
 		return 100

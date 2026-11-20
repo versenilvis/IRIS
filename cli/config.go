@@ -1,4 +1,4 @@
-package root
+package cli
 
 import (
 	"fmt"
@@ -53,11 +53,15 @@ mode = "last"
 # enable debug logging
 debug = false
 
-# automatically expand aliases on space
+# expand aliases on space and in the suggestion menu
 expand-alias = true
 
 # automatically execute command after accepting suggestion
 auto-execute = false
+
+# automatically close brackets and quotes
+# conflicts with shell autopair plugins (e.g. zsh-autopair, fish autopair), do not enable both
+auto-close = false
 
 # 0 = off, 1 = atuin history only, 2 = atuin history + default history
 atuin-history = 0
@@ -156,5 +160,4 @@ var ConfigShowCmd = &cobra.Command{
 func init() {
 	ConfigCmd.AddCommand(ConfigInitCmd)
 	ConfigCmd.AddCommand(ConfigShowCmd)
-	rootCmd.AddCommand(ConfigCmd)
 }

@@ -4,9 +4,9 @@
   <img width="15%" alt="logo" src="https://github.com/user-attachments/assets/10b7ca98-872b-44a2-bdcd-265f18aa0564" />
 
   <!-- <h1>IRIS</h1> -->
-  
-   
-  
+
+
+
   [![macOS](https://img.shields.io/badge/macOS-FFFFFF?style=for-the-badge&logo=apple&logoColor=black)](https://www.apple.com/macos/)
   [![Linux](https://img.shields.io/badge/Linux-131415?style=for-the-badge&logo=linux&logoColor=white)](https://www.kernel.org/)
 <br>
@@ -16,7 +16,7 @@
   [![License: 0BSD](https://img.shields.io/badge/License-0BSD-blue?style=for-the-badge&logo=github&logoColor=white)](./LICENSE)
   [![Documentation](https://img.shields.io/badge/docs-available-brightgreen?style=for-the-badge&logo=github&logoColor=white)](#install)
   [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=for-the-badge&logo=github&logoColor=white)](./CONTRIBUTING.md)
-  
+
   <a href="#why-iris-instead-of-fig">Comparison</a> · <a href="#install">Install</a> · <a href="#default-shortcuts">Shortcuts</a> · <a href="#configuration-guide">Configuration</a> · <a href="#reporting-bugs">Reporting bugs</a>
   <p>IRIS (Intelligent Real-time Input Suggestion) - A shell auto-completion tool that works like code editor's IntelliSense</p>
 
@@ -24,7 +24,7 @@
 <div align="center">
   <!-- <img width="800" height="450" alt="output" src="https://github.com/user-attachments/assets/fd586c5b-89b6-4f6a-af9c-29248db5edc3" />-->
   <!-- <img width="1280" height="720" alt="output" src="https://github.com/user-attachments/assets/a1003bda-7722-4185-9514-f1bf83fbb504" /> -->
-  <img width="1920" height="1080" alt="Ghostty terminal showcase" src="https://github.com/user-attachments/assets/dc2434c2-4f59-4432-b77f-78e65c4d412e" />
+  <img width="100%" alt="Ghostty terminal showcase" src="https://github.com/user-attachments/assets/dc2434c2-4f59-4432-b77f-78e65c4d412e" />
   👻 <i>Ghostty terminal</i>
 </div>
 
@@ -43,14 +43,14 @@ Run iris wherever you already work; your local machine, a remote server, or anyw
 ## AI suggestions
 
 <div align="center">
-  <img width="1920" height="1080" alt="output" src="https://github.com/user-attachments/assets/ab80fe75-b5dd-4acd-84bb-45bca17ee3b7" />
+  <img width="100%" alt="output" src="https://github.com/user-attachments/assets/ab80fe75-b5dd-4acd-84bb-45bca17ee3b7" />
   <i>IRIS has AI suggestions like your code editor (API key/Local)</i>
 </div>
 
 ## Why IRIS instead of Fig
 
 > [!IMPORTANT]
-> **[Fig](https://app.fig.io/) was officially sunset in September 2024 and migrated to Amazon Q Developer (which requires cloud authentication and proprietary bloat)**  
+> **[Fig](https://app.fig.io/) was officially sunset in September 2024 and migrated to Amazon Q Developer (which requires cloud authentication and proprietary bloat)**
 > **IRIS is the lightweight, open-source, zero-telemetry alternative built purely on native Go and TTY with no accounts, no GUI app, and no background daemons required**
 
 ### How it compares
@@ -274,7 +274,7 @@ eval "$(iris init bash)"
 
 **Fish (`~/.config/fish/config.fish`):**
 ```fish
-iris init fish | source
+eval (iris init fish | string collect)
 ```
 
 ## Configuration guide
@@ -315,8 +315,9 @@ shell = ""                     # "zsh", "bash", "fish", or empty for auto-detect
 shell-login = false            # run shell as a login shell (also: iris --shell-login)
 mode = "last"                  # "last", "spec", or "history"
 debug = false                  # verbose logging to iris.log (also: iris -d)
-expand-alias = true            # expand aliases before matching
+expand-alias = true            # expand aliases on space and in suggestions
 auto-execute = false           # run suggestion immediately instead of inserting it
+auto-close = false             # automatically close brackets and quotes (conflicts with shell autopair plugins)
 atuin-history = 0              # 0 = shell history, 1 = atuin, 2 = both
 atuin-db-path = ""             # path to atuin's history.db, empty = use default
 cobra-probe-enabled = true     # fall back to probing cobra binaries for completions
@@ -338,6 +339,7 @@ select = "tab"             # accept the selected suggestion
 navigate-up = "up"         # select up, or open history if empty
 navigate-down = "down"     # select down, or open history if empty
 navigate-right = "right"   # accept ghost text
+ai-toggle = ""             # trigger on-demand AI suggestion or fix (e.g. "ctrl+x", disabled by default; when set, automatic AI requests on typing are disabled)
 
 [git]
 filter-active-branch = true  # exclude current branch from suggestions
@@ -376,6 +378,9 @@ timeout_ms = 5000  # ms before giving up
 > [!NOTE]
 > `ghost-text` used to be a boolean. Existing configs keep working: `true` is read as `1` and `false` as `0`, so there is nothing to change on upgrade.
 
+> [!NOTE]
+> `auto-close` conflicts with shell-side autopair plugins (such as `zsh-autopair` or fish autopair). Do not enable both at the same time.
+
 
 ## Default shortcuts
 
@@ -390,6 +395,7 @@ timeout_ms = 5000  # ms before giving up
 | <kbd>→</kbd>                       | Accept ghost text       | Accept the faded ghost text suggestion when the menu is open.             |
 | <kbd>←</kbd> / <kbd>→</kbd>        | Move cursor             | Move the cursor inside the input buffer. Disabled when the prompt is empty|
 | <kbd>Ctrl</kbd> + <kbd>R</kbd>     | Switch mode             | Toggle between `spec` and `history` mode.                                 |
+| *(configurable)*                   | Toggle AI suggestion    | Request or toggle AI suggestion/fix for the current or previous command (`keybindings.ai-toggle`, disabled by default). |
 | <kbd>Ctrl</kbd> + <kbd>A</kbd>     | Beginning of line       | Move the cursor to the start of the command line.                         |
 | <kbd>Ctrl</kbd> + <kbd>E</kbd>     | End of line             | Move the cursor to the end of the command line.                           |
 | <kbd>Ctrl</kbd> + <kbd>L</kbd>     | Clear screen            | Clear the terminal while preserving the input buffer and redrawing the menu. |
@@ -397,18 +403,21 @@ timeout_ms = 5000  # ms before giving up
 | <kbd>Ctrl</kbd> + <kbd>C</kbd>     | Cancel command          | Send `SIGINT`, clear the input buffer, and close the menu.                |
 | <kbd>Ctrl</kbd> + <kbd>W</kbd>     | Delete word             | Delete the word immediately before the cursor.                            |
 
+> [!WARNING]
+> When `ai-fix` is triggered, the failed command and its exit code, current working directory, git status, and up to 3 recent commands are sent to the configured AI endpoint. Be mindful that command arguments may contain sensitive data or secrets.
+
 > [!NOTE]
 > With <kbd>Ctrl</kbd> + <kbd>A</kbd>, <kbd>Ctrl</kbd> + <kbd>E</kbd>, <kbd>Ctrl</kbd> + <kbd>W</kbd>, <kbd>Ctrl</kbd> + <kbd>U</kbd>, <kbd>Ctrl</kbd> + <kbd>L</kbd>, and <kbd>Ctrl</kbd> + <kbd>C</kbd>: they belong to your shell by default. IRIS handles them directly in raw mode so your cursor and menu stay in sync
 
 ## Theme
 
 <div align="center">
-  <img width="1920" height="1080" alt="Kitty terminal showcase" src="https://github.com/user-attachments/assets/d45cf36e-6d7d-437a-9af9-28cd994bf55f" />
+  <img width="100%" alt="Kitty terminal showcase" src="https://github.com/user-attachments/assets/d45cf36e-6d7d-437a-9af9-28cd994bf55f" />
   😺 <i>Kitty terminal</i>
 </div>
 
 > [!TIP]
-> **We keep all available theme templates in the [`themes/`](./themes) directory**  
+> **We keep all available theme templates in the [`themes/`](./themes) directory**
 > **Feel free to create your own theme or contribute a new color scheme by adding it to this directory**
 
 IRIS has theme TOML configuration file located at `~/.config/iris/theme.toml`
@@ -464,6 +473,103 @@ alias_sel = "#a277ff"
   </tr>
 </table>
 
+## Custom completion specs
+
+Adds support for user-defined shell completion specs via two new CLI commands:
+
+- `iris spec init [name]`: scaffolds a `.jsonc` spec file in the user's specs directory with a ready-to-edit template
+- `iris spec path`: prints (and creates) the specs directory so users can open it directly
+
+Spec files are picked up automatically on startup and merged with built-in specs, so custom completions work without any extra config.
+
+### Commands example
+
+```sh
+# create a new spec for "mycli"
+iris spec init mycli
+# → initialized spec file at ~/.config/iris/specs/mycli.jsonc
+
+# open the specs folder
+cd $(iris spec path)
+```
+
+### Spec format example (JSONC)
+
+```jsonc
+{
+  // $schema enables autocomplete and validation in VS Code / Zed
+  "$schema": "https://raw.githubusercontent.com/versenilvis/iris/main/spec/schema.json",
+
+  // command name must match the binary on PATH
+  "name": "mycli",
+
+  // optional short aliases for the same binary (e.g. "mc" → "mycli")
+  "aliases": ["mc"],
+
+  "description": "Demo custom completion spec",
+
+  // top-level flags shared by all subcommands
+  "options": [
+    {
+      "name": "--verbose",
+      "aliases": ["-v"],
+      "description": "Enable verbose output"
+    },
+    {
+      "name": "--config",
+      "aliases": ["-c"],
+      "description": "Path to config file"
+    }
+  ],
+
+  "subcommands": [
+    {
+      "name": "run",
+      "description": "Run a script or entry file",
+      // generator: suggest files by extension (array) or "file" / "dir" keywords
+      "generator": [".go", ".js", ".ts", ".py"]
+    },
+    {
+      "name": "service",
+      "description": "Manage background services",
+      // nested subcommands are supported at any depth
+      "subcommands": [
+        {
+          "name": "start",
+          "description": "Start the service daemon",
+          "options": [
+            { "name": "--daemon", "aliases": ["-d"], "description": "Run in background" }
+          ]
+        },
+        { "name": "stop", "description": "Stop the running service" },
+        { "name": "restart", "description": "Restart the service" }
+      ]
+    },
+    {
+      "name": "deploy",
+      "description": "Deploy to an environment",
+      "options": [
+        { "name": "--dry-run", "description": "Simulate without making changes" },
+        { "name": "--env", "aliases": ["-e"], "description": "Target environment" }
+      ]
+    }
+  ]
+}
+```
+
+> [!NOTE]
+> - `$schema` enables autocomplete and inline validation in VS Code, Zed, and any LSP-aware editor, no plugin needed
+> - JSONC is fully supported: `//` line comments, `/* */` block comments, and trailing commas are all stripped before parsing
+> - Multiple commands per file are supported, use an array `[{...}, {...}]` or a `{"specs": [...]}` wrapper, each file is independent, so you can split specs however you like:
+>
+>```
+>specs/
+>  ab.jsonc   ← defines commands "a" and "b"
+>  c.jsonc    ← defines command "c" only
+>```
+>
+>All three commands are registered and work normally!
+
 ## Reporting bugs
 > [!NOTE]
 > When submitting a bug report, please include:
@@ -487,7 +593,7 @@ If IRIS crashes, it will automatically save a crash log and show the path on you
 iris crash-log
 ```
 Please include this file when reporting a crash.
- 
+
 ## Developer documentation
 
 For system architecture overview, engine design, and contribution guide, please refer to the [Developer documentation](./docs/dev/README.md).

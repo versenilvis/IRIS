@@ -1,4 +1,4 @@
-package root
+package cli
 
 import (
 	"io"
@@ -19,7 +19,7 @@ func captureInitScript(t *testing.T, shell string) string {
 
 	original := os.Stdout
 	os.Stdout = w
-	initCmd.Run(initCmd, []string{shell})
+	InitCmd.Run(InitCmd, []string{shell})
 	_ = w.Close()
 	os.Stdout = original
 
@@ -30,8 +30,6 @@ func captureInitScript(t *testing.T, shell string) string {
 	return string(out)
 }
 
-// a tool runner that sources the rc file in a non-interactive shell must not
-// exec a second iris, which would seize the tty from the one already running
 func TestInitAutostartRequiresInteractiveShell(t *testing.T) {
 	guards := map[string]string{
 		"zsh":  "[[ -o interactive ]]",
@@ -81,5 +79,50 @@ func TestFishAutosuggestionsFollowGhostTextMode(t *testing.T) {
 		if got := strings.Contains(script, marker); got != tc.want {
 			t.Errorf("ghost-text=%d: fish autosuggestions disabled=%v, want %v", tc.mode, got, tc.want)
 		}
+	}
+}
+
+func TestInitAutostartSkipsExecutionString(t *testing.T) {
+	guards := map[string]string{
+		"zsh":  `[ -z "$ZSH_EXECUTION_STRING" ]`,
+		"bash": `[ -z "$BASH_EXECUTION_STRING" ]`,
+		"fish": "test -t 0",
+	}
+
+	for shell, guard := range guards {
+		t.Run(shell, func(t *testing.T) {
+			script := captureInitScript(t, shell)
+
+			head, _, found := strings.Cut(script, "exec iris")
+			if !found {
+				t.Fatalf("%s init script has no autostart", shell)
+			}
+
+			cond := strings.LastIndex(head, "\nif ")
+			if cond < 0 {
+				t.Fatalf("%s autostart is not inside an if", shell)
+			}
+
+			if !strings.Contains(head[cond:], guard) {
+				t.Fatalf("%s autostart is not guarded by %q:\n%s", shell, guard, head[cond:])
+			}
+		})
+	}
+}
+
+func TestMigrateFishEvalCmd(t *testing.T) {
+	legacy := "# Iris Autocomplete\niris init fish | source\n\nset -gx EDITOR nvim\n"
+
+	got, ok := migrateFishEvalCmd(legacy)
+	if !ok {
+		t.Fatal("legacy fish integration line was not migrated")
+	}
+	want := "# Iris Autocomplete\neval (iris init fish | string collect)\n\nset -gx EDITOR nvim\n"
+	if got != want {
+		t.Fatalf("migrated config = %q, want %q", got, want)
+	}
+
+	if _, ok := migrateFishEvalCmd(want); ok {
+		t.Fatal("current fish integration line should not be migrated again")
 	}
 }
