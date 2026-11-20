@@ -162,8 +162,7 @@ func TestNewProbeCmd_NoControllingTerminal(t *testing.T) {
 	defer cancel()
 	runErr := newProbeCmd(ctx, binPath, nil).Run()
 
-	var exitErr *exec.ExitError
-	if !errors.As(runErr, &exitErr) {
+	if _, ok := errors.AsType[*exec.ExitError](runErr); !ok {
 		t.Fatalf("expected probe script to exit nonzero after failing to open /dev/tty, got %v", runErr)
 	}
 }
