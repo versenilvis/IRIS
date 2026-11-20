@@ -355,7 +355,7 @@ func filterPrefix(pkgs []CompactPkg, partial, defaultDesc string) []spec.Suggest
 	if partial == "" {
 		limit := min(50, len(pkgs))
 		res := make([]spec.Suggestion, limit)
-		for i := 0; i < limit; i++ {
+		for i := range limit {
 			desc := pkgs[i].Desc
 			if desc == "" {
 				desc = defaultDesc
@@ -445,6 +445,38 @@ func installedPackageGenerator(pm string) spec.GeneratorFunc {
 	}
 }
 
+func smartPacmanGenerator(pm string) spec.GeneratorFunc {
+	cache := getPacmanCache()
+	fallback := installedPackageGenerator(pm)
+
+	return func(tokens []string, prefix string, partial string) []spec.Suggestion {
+		if strings.HasPrefix(partial, "-") {
+			return nil
+		}
+
+		ctx := detectPacmanContext(tokens)
+		switch ctx {
+		case ctxInstalled:
+			if res := cache.GetInstalled(partial); len(res) > 0 {
+				return res
+			}
+			return fallback(tokens, prefix, partial)
+		case ctxRepo:
+			return cache.GetRepo(partial)
+		case ctxLocalFile:
+			return spec.FileGenerator(".pkg.tar", ".pkg.tar.zst", ".pkg.tar.xz", ".pkg.tar.gz")(tokens, prefix, partial)
+		case ctxRepoName:
+			return filterPrefix([]CompactPkg{
+				{Name: "core", Desc: "core repository"},
+				{Name: "extra", Desc: "extra repository"},
+				{Name: "multilib", Desc: "multilib repository"},
+			}, partial, "")
+		default:
+			return nil
+		}
+	}
+}
+
 func init() {
 	// pacman
 	spec.Register(&spec.Spec{
@@ -473,7 +505,7 @@ func init() {
 			{Name: "--asdeps", Description: "mark as dependency"},
 			{Name: "--asexplicit", Description: "mark as explicit"},
 		},
-		Generator: installedPackageGenerator("pacman"),
+		Generator: smartPacmanGenerator("pacman"),
 	})
 
 	// yay
@@ -499,7 +531,7 @@ func init() {
 			{Name: "--noconfirm", Description: "skip confirmations"},
 			{Name: "--needed", Description: "skip up-to-date"},
 		},
-		Generator: installedPackageGenerator("yay"),
+		Generator: smartPacmanGenerator("yay"),
 	})
 
 	// paru
@@ -518,7 +550,7 @@ func init() {
 			{Name: "--aur", Description: "AUR only"},
 			{Name: "--repo", Description: "repo only"},
 		},
-		Generator: installedPackageGenerator("paru"),
+		Generator: smartPacmanGenerator("paru"),
 	})
 
 	// apt

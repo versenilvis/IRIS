@@ -148,3 +148,28 @@ func TestPacmanCacheLoadFlatCache(t *testing.T) {
 		t.Errorf("expected desc 'extra', got %q", res[0].Desc)
 	}
 }
+
+func TestSmartPacmanGenerator(t *testing.T) {
+	gen := smartPacmanGenerator("pacman")
+
+	t.Run("flag partial returns nil", func(t *testing.T) {
+		res := gen([]string{"pacman", "-S", "--"}, "pacman -S ", "--")
+		if res != nil {
+			t.Errorf("expected nil when typing flag partial, got %v", res)
+		}
+	})
+
+	t.Run("repo name context -Sl", func(t *testing.T) {
+		res := gen([]string{"pacman", "-Sl", "co"}, "pacman -Sl ", "co")
+		if len(res) != 1 || res[0].Cmd != "core" {
+			t.Errorf("expected 'core' repo, got %v", res)
+		}
+	})
+
+	t.Run("unknown context returns nil", func(t *testing.T) {
+		res := gen([]string{"pacman", "foo"}, "pacman ", "foo")
+		if res != nil {
+			t.Errorf("expected nil for unknown context, got %v", res)
+		}
+	})
+}
