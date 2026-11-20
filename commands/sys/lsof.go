@@ -23,6 +23,7 @@ func init() {
 				Priority:      90,
 				OptionalArg:   true,
 				AllowAttached: true,
+				Generator:     LsofPortGenerator,
 				Choices:       []string{":PORT", "TCP:PORT", "UDP:PORT", "4", "6"},
 			},
 			{Name: "-l", Description: "Inhibit conversion of user IDs to login names"},
