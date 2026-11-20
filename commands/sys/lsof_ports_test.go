@@ -8,6 +8,13 @@ import (
 	"github.com/versenilvis/iris/spec"
 )
 
+func TestLiveFetchListeningPorts(t *testing.T) {
+	ports := fetchListeningPorts()
+	if len(ports) == 0 {
+		t.Errorf("expected at least 1 port or fallback")
+	}
+}
+
 func TestParseSSOutput(t *testing.T) {
 	sample := `LISTEN 0 4096 127.0.0.1:39891 0.0.0.0:* users:(("agy",pid=4342,fd=13))
 LISTEN 0 511 127.0.0.1:46541 0.0.0.0:* users:(("antigravity-ide",pid=4061,fd=89))
@@ -73,10 +80,10 @@ func TestLsofPortGenerator_Filter(t *testing.T) {
 	portCacheTime = time.Now()
 	portCacheMu.Unlock()
 
-	// partial ":80"
+	// partial ":80" matches :8080, :8000, :80 with live :8080 on top
 	res := LsofPortGenerator(nil, "lsof", ":80")
-	if len(res) != 1 || res[0].Cmd != ":8080" {
-		t.Errorf("expected only :8080 for partial :80, got %v", res)
+	if len(res) == 0 || res[0].Cmd != ":8080" {
+		t.Errorf("expected :8080 as top result for partial :80, got %v", res)
 	}
 
 	// partial "3000" (without leading colon)
@@ -97,4 +104,55 @@ func TestLsofPortGenerator_Filter(t *testing.T) {
 	if !foundTCP {
 		t.Errorf("expected TCP: protocol suggestion for partial TCP:")
 	}
+}
+
+func TestLookup_LsofAttachedAndSubshell(t *testing.T) {
+	portCacheMu.Lock()
+	cachedPortList = []spec.Suggestion{
+		{Cmd: ":39891", Desc: "agy", Priority: 90},
+		{Cmd: ":46541", Desc: "antigravity-ide", Priority: 90},
+	}
+	portCacheTime = time.Now()
+	portCacheMu.Unlock()
+
+	t.Run("lsof -i: suggests attached ports and common dev ports", func(t *testing.T) {
+		res := spec.Lookup("lsof -i:")
+		if len(res) == 0 {
+			t.Fatalf("expected port suggestions for lsof -i:")
+		}
+		foundReal := false
+		for _, r := range res {
+			if strings.Contains(r.Cmd, "-i:39891") && r.Desc == "agy" {
+				foundReal = true
+				break
+			}
+		}
+		if !foundReal {
+			t.Errorf("missing live port :39891 in lsof -i: suggestions: %v", res)
+		}
+	})
+
+	t.Run("kill -9 $(lsof -t -i:8 suggests common dev port :8080", func(t *testing.T) {
+		res := spec.Lookup("kill -9 $(lsof -t -i:8")
+		if len(res) == 0 {
+			t.Fatalf("expected suggestions for kill -9 $(lsof -t -i:8")
+		}
+		found8080 := false
+		for _, r := range res {
+			if strings.Contains(r.Cmd, "-i:8080") {
+				found8080 = true
+				break
+			}
+		}
+		if !found8080 {
+			t.Errorf("expected :8080 in suggestions for partial :8, got: %v", res)
+		}
+	})
+
+	t.Run("kill -9 $(lsof - suggests options", func(t *testing.T) {
+		resNoParen := spec.Lookup("kill -9 $(lsof -")
+		if len(resNoParen) == 0 {
+			t.Fatalf("expected options for kill -9 $(lsof -")
+		}
+	})
 }

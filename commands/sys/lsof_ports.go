@@ -153,13 +153,34 @@ func fetchListeningPorts() []spec.Suggestion {
 	return ports
 }
 
+var commonDevPorts = []spec.Suggestion{
+	{Cmd: ":8080", Desc: "dev / http-alt", Priority: 75},
+	{Cmd: ":3000", Desc: "react / next / dev", Priority: 75},
+	{Cmd: ":8000", Desc: "dev / uvicorn / http", Priority: 75},
+	{Cmd: ":5000", Desc: "flask / dev", Priority: 75},
+	{Cmd: ":5432", Desc: "postgresql", Priority: 75},
+	{Cmd: ":8443", Desc: "https-alt", Priority: 75},
+	{Cmd: ":80", Desc: "http", Priority: 75},
+	{Cmd: ":443", Desc: "https", Priority: 75},
+	{Cmd: ":6379", Desc: "redis", Priority: 75},
+	{Cmd: ":27017", Desc: "mongodb", Priority: 75},
+}
+
 func LsofPortGenerator(tokens []string, prefix string, partial string) []spec.Suggestion {
 	ports := fetchListeningPorts()
+	seen := make(map[string]bool)
 	var results []spec.Suggestion
 
 	for _, p := range ports {
+		seen[p.Cmd] = true
 		if partial == "" || spec.HasPrefix(p.Cmd, partial) || spec.HasPrefix(strings.TrimPrefix(p.Cmd, ":"), partial) || strings.Contains(p.Cmd, partial) {
 			results = append(results, p)
+		}
+	}
+
+	for _, dev := range commonDevPorts {
+		if !seen[dev.Cmd] && (partial == "" || spec.HasPrefix(dev.Cmd, partial) || spec.HasPrefix(strings.TrimPrefix(dev.Cmd, ":"), partial)) {
+			results = append(results, dev)
 		}
 	}
 

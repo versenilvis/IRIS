@@ -436,6 +436,18 @@ func lookupInternal(input string, inSubshell bool) []Suggestion {
 		attachedOpt, attachedVal, isAttached = findOptionOrAttached(partial, spec.Options)
 	}
 	if isAttached && attachedOpt != nil {
+		if attachedOpt.Generator != nil {
+			genResults := attachedOpt.Generator(tokens, prefix, attachedVal)
+			for _, g := range genResults {
+				results = append(results, Suggestion{
+					Cmd:      linePrefix + " " + attachedOpt.Name + g.Cmd,
+					Desc:     g.Desc,
+					Icon:     rootCmdName,
+					Priority: g.Priority,
+				})
+			}
+			return results
+		}
 		if len(attachedOpt.Choices) > 0 {
 			for _, choice := range attachedOpt.Choices {
 				if attachedVal == "" || HasPrefix(choice, attachedVal) {
@@ -449,22 +461,23 @@ func lookupInternal(input string, inSubshell bool) []Suggestion {
 			}
 			return results
 		}
-		if attachedOpt.Generator != nil {
-			genResults := attachedOpt.Generator(tokens, prefix, attachedVal)
+	}
+
+	if activeOptForPartial != nil {
+		if activeOptForPartial.Generator != nil {
+			genResults := activeOptForPartial.Generator(tokens, prefix, partial)
 			for _, g := range genResults {
 				results = append(results, Suggestion{
-					Cmd:      linePrefix + " " + attachedOpt.Name + g.Cmd,
+					Cmd:      linePrefix + " " + g.Cmd,
 					Desc:     g.Desc,
 					Icon:     rootCmdName,
 					Priority: g.Priority,
 				})
 			}
-			return results
-		}
-	}
-
-	if activeOptForPartial != nil {
-		if len(activeOptForPartial.Choices) > 0 {
+			if !activeOptForPartial.OptionalArg {
+				return results
+			}
+		} else if len(activeOptForPartial.Choices) > 0 {
 			for _, choice := range activeOptForPartial.Choices {
 				if partial == "" || HasPrefix(choice, partial) {
 					results = append(results, Suggestion{
@@ -474,19 +487,6 @@ func lookupInternal(input string, inSubshell bool) []Suggestion {
 						Priority: 90,
 					})
 				}
-			}
-			if !activeOptForPartial.OptionalArg {
-				return results
-			}
-		} else if activeOptForPartial.Generator != nil {
-			genResults := activeOptForPartial.Generator(tokens, prefix, partial)
-			for _, g := range genResults {
-				results = append(results, Suggestion{
-					Cmd:      linePrefix + " " + g.Cmd,
-					Desc:     g.Desc,
-					Icon:     rootCmdName,
-					Priority: g.Priority,
-				})
 			}
 			if !activeOptForPartial.OptionalArg {
 				return results
@@ -629,14 +629,26 @@ func lookupInternal(input string, inSubshell bool) []Suggestion {
 			results = append(results, Suggestion{
 				Cmd: linePrefix + " " + opt.Name, Desc: opt.Description, Icon: rootCmdName, Priority: optPriority,
 			})
-			if opt.AllowAttached && len(opt.Choices) > 0 && partial == opt.Name {
-				for _, choice := range opt.Choices {
-					results = append(results, Suggestion{
-						Cmd:      linePrefix + " " + opt.Name + choice,
-						Desc:     opt.Description,
-						Icon:     rootCmdName,
-						Priority: optPriority,
-					})
+			if opt.AllowAttached && partial == opt.Name {
+				if opt.Generator != nil {
+					genResults := opt.Generator(tokens, prefix, "")
+					for _, g := range genResults {
+						results = append(results, Suggestion{
+							Cmd:      linePrefix + " " + opt.Name + g.Cmd,
+							Desc:     g.Desc,
+							Icon:     rootCmdName,
+							Priority: optPriority,
+						})
+					}
+				} else if len(opt.Choices) > 0 {
+					for _, choice := range opt.Choices {
+						results = append(results, Suggestion{
+							Cmd:      linePrefix + " " + opt.Name + choice,
+							Desc:     opt.Description,
+							Icon:     rootCmdName,
+							Priority: optPriority,
+						})
+					}
 				}
 			}
 		}
