@@ -642,3 +642,60 @@ func TestLookup_PipeAndChain(t *testing.T) {
 		})
 	}
 }
+
+func TestLookup_OptionalAndAttachedOption(t *testing.T) {
+	Register(&Spec{
+		Name: "testtool",
+		Options: []Option{
+			{
+				Name:          "-i",
+				OptionalArg:   true,
+				AllowAttached: true,
+				Choices:       []string{":PORT", "TCP:PORT"},
+			},
+			{Name: "-t", Description: "terse"},
+			{Name: "-p", Description: "pid"},
+		},
+	})
+
+	t.Run("attached option -i:", func(t *testing.T) {
+		res := Lookup("testtool -i:")
+		if len(res) == 0 {
+			t.Fatalf("expected suggestions for testtool -i:")
+		}
+		for _, r := range res {
+			if !strings.HasPrefix(r.Cmd, "testtool -i:") && !strings.HasPrefix(r.Cmd, "testtool -iTCP:") {
+				t.Errorf("unexpected attached suggestion: %s", r.Cmd)
+			}
+		}
+	})
+
+	t.Run("optional arg with space has values on top and flags below", func(t *testing.T) {
+		res := Lookup("testtool -i ")
+		if len(res) < 3 {
+			t.Fatalf("expected both values and flags for testtool -i , got %d", len(res))
+		}
+		// values first
+		if !strings.Contains(res[0].Cmd, ":PORT") {
+			t.Errorf("expected first suggestion to be value :PORT, got %s", res[0].Cmd)
+		}
+		// flags present below
+		hasFlag := false
+		for _, r := range res {
+			if strings.HasSuffix(r.Cmd, "-t") || strings.HasSuffix(r.Cmd, "-p") {
+				hasFlag = true
+				break
+			}
+		}
+		if !hasFlag {
+			t.Errorf("expected flags like -t or -p to be present below values")
+		}
+	})
+
+	t.Run("flag prefix after space filters only flags", func(t *testing.T) {
+		res := Lookup("testtool -i -t")
+		if len(res) != 1 || !strings.HasSuffix(res[0].Cmd, "-t") {
+			t.Errorf("expected only -t flag suggestion, got %v", res)
+		}
+	})
+}

@@ -34,20 +34,23 @@ type Subcommand struct {
 
 // Option represents a command flag or option
 type Option struct {
-	Name        string
-	Description string
-	Priority    int
-	TakesArg    bool
-	ArgName     string
-	Choices     []string
-	Generator   GeneratorFunc
+	Name          string
+	Description   string
+	Priority      int
+	TakesArg      bool
+	OptionalArg   bool
+	AllowAttached bool
+	ArgName       string
+	Choices       []string
+	Generator     GeneratorFunc
+	MachineOutput bool
 }
 
 func (o *Option) ConsumesArg() bool {
 	if o == nil {
 		return false
 	}
-	return o.TakesArg || len(o.Choices) > 0 || o.Generator != nil
+	return o.TakesArg || o.OptionalArg || len(o.Choices) > 0 || o.Generator != nil
 }
 
 // Suggestion represents an item in the suggestion menu

@@ -17,7 +17,13 @@ func init() {
 			{Name: "-f", Description: "Inhibit path name arguments to be interpreted"},
 			{Name: "-F", Description: "Select fields to output"},
 			{Name: "-g", Description: "Exclude or select by process group IDs (PGID)"},
-			{Name: "-i", Description: "Selects files by [46][protocol][@hostname|hostaddr][:service|port]"},
+			{
+				Name:          "-i",
+				Description:   "Selects files by [46][protocol][@hostname|hostaddr][:service|port]",
+				OptionalArg:   true,
+				AllowAttached: true,
+				Choices:       []string{":PORT", "TCP:PORT", "UDP:PORT", "4", "6"},
+			},
 			{Name: "-l", Description: "Inhibit conversion of user IDs to login names"},
 			{Name: "-L", Description: "Disable listing of file link counts"},
 			{Name: "-M", Description: "Disable portMap registration"},
@@ -25,6 +31,7 @@ func init() {
 			{Name: "-N", Description: "Select NFS files"},
 			{Name: "-o", Description: "List file offset"},
 			{Name: "-O", Description: "No overhead *RISKY*"},
+			// todo: add pid generator in future
 			{Name: "-p", Description: "Exclude or select process identification numbers (PIDs)"},
 			{Name: "-P", Description: "No port names"},
 			{Name: "-r", Description: "Repeat every t seconds (15) forever"},

@@ -82,6 +82,19 @@ func findOption(name string, opts []Option) *Option {
 	return nil
 }
 
+func findOptionOrAttached(name string, opts []Option) (*Option, string, bool) {
+	if opt := findOption(name, opts); opt != nil {
+		return opt, "", false
+	}
+	for i := range opts {
+		if opts[i].AllowAttached && strings.HasPrefix(name, opts[i].Name) && len(name) > len(opts[i].Name) {
+			attachedVal := name[len(opts[i].Name):]
+			return &opts[i], attachedVal, true
+		}
+	}
+	return nil, "", false
+}
+
 // Lookup finds matching suggestions for your input by looking at how many words you typed
 // it changes aliases to real commands, finds subcommands inside others, and runs generators for more suggestions
 // e.g. Lookup("git che") -> suggests "git checkout"
@@ -287,9 +300,14 @@ func Lookup(input string) []Suggestion {
 				continue
 			}
 
-			opt := findOption(tok, currentOpts)
+			opt, _, isAttached := findOptionOrAttached(tok, currentOpts)
 			if opt == nil {
-				opt = findOption(tok, spec.Options)
+				opt, _, isAttached = findOptionOrAttached(tok, spec.Options)
+			}
+
+			if isAttached {
+				depth++
+				continue
 			}
 
 			if opt != nil && opt.ConsumesArg() {
@@ -297,6 +315,10 @@ func Lookup(input string) []Suggestion {
 					activeOptForPartial = opt
 					depth++
 					break
+				}
+				if opt.OptionalArg && depth+1 < len(tokens)-1 && strings.HasPrefix(tokens[depth+1], "-") {
+					depth++
+					continue
 				}
 				depth += 2
 				continue
@@ -402,6 +424,38 @@ func Lookup(input string) []Suggestion {
 	}
 	linePrefix := linePrefixBuilder.String()
 
+	attachedOpt, attachedVal, isAttached := findOptionOrAttached(partial, currentOpts)
+	if attachedOpt == nil {
+		attachedOpt, attachedVal, isAttached = findOptionOrAttached(partial, spec.Options)
+	}
+	if isAttached && attachedOpt != nil {
+		if len(attachedOpt.Choices) > 0 {
+			for _, choice := range attachedOpt.Choices {
+				if attachedVal == "" || HasPrefix(choice, attachedVal) {
+					results = append(results, Suggestion{
+						Cmd:      linePrefix + " " + attachedOpt.Name + choice,
+						Desc:     attachedOpt.Description,
+						Icon:     rootCmdName,
+						Priority: 90,
+					})
+				}
+			}
+			return results
+		}
+		if attachedOpt.Generator != nil {
+			genResults := attachedOpt.Generator(tokens, prefix, attachedVal)
+			for _, g := range genResults {
+				results = append(results, Suggestion{
+					Cmd:      linePrefix + " " + attachedOpt.Name + g.Cmd,
+					Desc:     g.Desc,
+					Icon:     rootCmdName,
+					Priority: g.Priority,
+				})
+			}
+			return results
+		}
+	}
+
 	if activeOptForPartial != nil {
 		if len(activeOptForPartial.Choices) > 0 {
 			for _, choice := range activeOptForPartial.Choices {
@@ -414,9 +468,10 @@ func Lookup(input string) []Suggestion {
 					})
 				}
 			}
-			return results
-		}
-		if activeOptForPartial.Generator != nil {
+			if !activeOptForPartial.OptionalArg {
+				return results
+			}
+		} else if activeOptForPartial.Generator != nil {
 			genResults := activeOptForPartial.Generator(tokens, prefix, partial)
 			for _, g := range genResults {
 				results = append(results, Suggestion{
@@ -426,10 +481,13 @@ func Lookup(input string) []Suggestion {
 					Priority: g.Priority,
 				})
 			}
-			return results
+			if !activeOptForPartial.OptionalArg {
+				return results
+			}
+		} else if !activeOptForPartial.OptionalArg {
+			// option takes argument without choices or generator, suppress fallback file suggestions
+			return nil
 		}
-		// option takes argument without choices or generator, suppress fallback file suggestions
-		return nil
 	}
 
 	if currentGen != nil && allowMoreArgs {
@@ -534,7 +592,8 @@ func Lookup(input string) []Suggestion {
 	}
 
 	usedOpts := make(map[string]bool)
-	for _, t := range tokens {
+	for i := 0; i < len(tokens)-1; i++ {
+		t := tokens[i]
 		if strings.HasPrefix(t, "-") {
 			optName := t
 			if before, _, ok := strings.Cut(t, "="); ok {
@@ -542,6 +601,9 @@ func Lookup(input string) []Suggestion {
 			}
 			usedOpts[optName] = true
 		}
+	}
+	if activeOptForPartial != nil {
+		usedOpts[activeOptForPartial.Name] = true
 	}
 	for _, opt := range currentOpts {
 		trimmedOpt := strings.TrimLeft(opt.Name, "-")
@@ -557,6 +619,16 @@ func Lookup(input string) []Suggestion {
 			results = append(results, Suggestion{
 				Cmd: linePrefix + " " + opt.Name, Desc: opt.Description, Icon: rootCmdName, Priority: optPriority,
 			})
+			if opt.AllowAttached && len(opt.Choices) > 0 && partial == opt.Name {
+				for _, choice := range opt.Choices {
+					results = append(results, Suggestion{
+						Cmd:      linePrefix + " " + opt.Name + choice,
+						Desc:     opt.Description,
+						Icon:     rootCmdName,
+						Priority: optPriority,
+					})
+				}
+			}
 		}
 	}
 
