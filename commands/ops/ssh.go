@@ -57,16 +57,25 @@ func sshHostGenerator(tokens []string, _ string, _ string) []spec.Suggestion {
 
 func init() {
 	sshOptions := []spec.Option{
-		{Name: "-p", Description: "port"},
-		{Name: "-i", Description: "identity file"},
-		{Name: "-L", Description: "local port forward"},
-		{Name: "-R", Description: "remote port forward"},
-		{Name: "-D", Description: "dynamic socks proxy"},
+		{Name: "-p", Description: "port", TakesArg: true},
+		{Name: "-i", Description: "identity file", TakesArg: true, Generator: spec.FileGenerator(".pem", ".key", ".pub", "")},
+		{Name: "-l", Description: "login name on remote machine", TakesArg: true},
+		{Name: "-L", Description: "local port forward", TakesArg: true},
+		{Name: "-R", Description: "remote port forward", TakesArg: true},
+		{Name: "-D", Description: "dynamic socks proxy", TakesArg: true},
+		{Name: "-o", Description: "configuration file format option", TakesArg: true},
+		{Name: "-F", Description: "per-user configuration file", TakesArg: true, Generator: spec.FileGenerator()},
 		{Name: "-N", Description: "no remote command"},
 		{Name: "-f", Description: "background"},
 		{Name: "-v", Description: "verbose"},
+		{Name: "-vv", Description: "more verbose"},
+		{Name: "-vvv", Description: "maximum verbose"},
 		{Name: "-A", Description: "agent forwarding"},
 		{Name: "-X", Description: "x11 forwarding"},
+		{Name: "-Y", Description: "trusted x11 forwarding"},
+		{Name: "-C", Description: "compression"},
+		{Name: "-t", Description: "force pseudo-terminal allocation"},
+		{Name: "-T", Description: "disable pseudo-terminal allocation"},
 	}
 
 	spec.Register(&spec.Spec{

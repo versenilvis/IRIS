@@ -3,6 +3,7 @@ package sys
 import (
 	"testing"
 
+	_ "github.com/versenilvis/iris/commands/ops"
 	"github.com/versenilvis/iris/spec"
 )
 

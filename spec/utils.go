@@ -13,19 +13,18 @@ type Token struct {
 }
 
 // TokenizeWithSpans parses the input string into tokens while preserving raw quote bounds.
-// $(…) and backtick blocks are treated as a single opaque token (not split on spaces inside).
+// Subshells ($(), ``, <(), >()) are treated as single opaque tokens at top-level.
 func TokenizeWithSpans(s string) []Token {
 	if s == "" {
 		return []Token{{Value: "", Raw: "", Start: 0, End: 0}}
 	}
 
 	var tokens []Token
-	var current strings.Builder // unquoted value (quotes stripped, like original)
+	var current strings.Builder
 	inSingleQuote := false
 	inDoubleQuote := false
 	escaped := false
-	subshellDepth := 0
-	inBacktick := false
+	var subshellStack []byte
 	tokenStart := -1
 	hasTrailingSpace := false
 
@@ -52,13 +51,12 @@ func TokenizeWithSpans(s string) []Token {
 			continue
 		}
 
-		// single-quote toggle — chars inside go to value as-is; quote char itself is stripped from Value
-		if c == '\'' && !inDoubleQuote && subshellDepth == 0 && !inBacktick {
+		// single-quote toggle
+		if c == '\'' && !inDoubleQuote && len(subshellStack) == 0 {
 			if tokenStart == -1 {
 				tokenStart = i
 			}
 			inSingleQuote = !inSingleQuote
-			// don't write quote char to current (Value strips quotes)
 			i++
 			continue
 		}
@@ -72,59 +70,53 @@ func TokenizeWithSpans(s string) []Token {
 			continue
 		}
 
-		// double-quote toggle — strip the quote char from Value
-		if c == '"' && subshellDepth == 0 && !inBacktick {
+		// double-quote toggle
+		if c == '"' && len(subshellStack) == 0 {
 			if tokenStart == -1 {
 				tokenStart = i
 			}
 			inDoubleQuote = !inDoubleQuote
-			// don't write to current
 			i++
 			continue
 		}
 
-		// backtick: opaque block, include the backtick in Value (it's a subshell marker not a quote)
-		if c == '`' && subshellDepth == 0 {
+		// backtick subshell
+		if c == '`' && !inSingleQuote {
 			if tokenStart == -1 {
 				tokenStart = i
 			}
-			inBacktick = !inBacktick
+			if len(subshellStack) > 0 && subshellStack[len(subshellStack)-1] == '`' {
+				subshellStack = subshellStack[:len(subshellStack)-1]
+			} else {
+				subshellStack = append(subshellStack, '`')
+			}
+			current.WriteByte('`')
+			i++
+			continue
+		}
+
+		// $(, <(, >( subshell
+		if (c == '$' || c == '<' || c == '>') && i+1 < n && s[i+1] == '(' && !inSingleQuote {
+			if tokenStart == -1 {
+				tokenStart = i
+			}
+			subshellStack = append(subshellStack, '(')
 			current.WriteByte(c)
-			i++
-			continue
-		}
-
-		if inBacktick {
-			if tokenStart == -1 {
-				tokenStart = i
-			}
-			current.WriteByte(c)
-			i++
-			continue
-		}
-
-		// $( opens a subshell — not inside single-quote
-		if c == '$' && i+1 < n && s[i+1] == '(' && !inSingleQuote {
-			if tokenStart == -1 {
-				tokenStart = i
-			}
-			subshellDepth++
-			current.WriteByte('$')
 			current.WriteByte('(')
 			i += 2
 			continue
 		}
 
 		// ) closes innermost subshell
-		if c == ')' && subshellDepth > 0 {
-			subshellDepth--
+		if c == ')' && len(subshellStack) > 0 && subshellStack[len(subshellStack)-1] == '(' {
+			subshellStack = subshellStack[:len(subshellStack)-1]
 			current.WriteByte(c)
 			i++
 			continue
 		}
 
 		// space splits tokens only at top level
-		if c == ' ' && !inSingleQuote && !inDoubleQuote && subshellDepth == 0 {
+		if c == ' ' && !inSingleQuote && !inDoubleQuote && len(subshellStack) == 0 {
 			if tokenStart != -1 {
 				tokens = append(tokens, Token{
 					Value: current.String(),

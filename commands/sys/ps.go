@@ -70,6 +70,8 @@ func init() {
 			{Name: "-15", Description: "SIGTERM (graceful)"},
 			{Name: "-2", Description: "SIGINT"},
 			{Name: "-HUP", Description: "SIGHUP (reload)"},
+			{Name: "-INT", Description: "SIGINT (interrupt)"},
+			{Name: "-s", Description: "signal name or number", TakesArg: true, Choices: []string{"KILL", "TERM", "HUP", "INT", "QUIT", "STOP", "CONT"}},
 			{Name: "-l", Description: "list signal names"},
 		},
 	})

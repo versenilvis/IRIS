@@ -1,12 +1,16 @@
 package spec
 
+import (
+	"strings"
+)
+
 type segmentKind int
 
 const (
-	segRoot     segmentKind = iota
+	segRoot segmentKind = iota
 	segPipeRHS
 	segChainRHS // && or || or ;
-	segSubshell // cursor inside open $( or backtick
+	segSubshell // cursor inside open $( or backtick or <( or >(
 )
 
 type activeContext struct {
@@ -15,37 +19,155 @@ type activeContext struct {
 	outerPrefix string
 }
 
-// extractActiveContext scans input left-to-right tracking quote/subshell depth
-// and returns the rightmost active command segment for completion
+type ParsedContext struct {
+	Command     string
+	Args        []string
+	ArgIndex    int
+	InQuote     bool
+	QuoteChar   byte
+	InSubshell  bool
+	InHeredoc   bool
+	LeadingText string
+	RestSegment string
+}
+
+type wrapperRule struct {
+	flagsWithArg    map[string]bool
+	allowsEnvAssign bool
+}
+
+var knownWrappers = map[string]wrapperRule{
+	"sudo": {
+		flagsWithArg: map[string]bool{
+			"-u": true, "--user": true,
+			"-g": true, "--group": true,
+			"-p": true, "--prompt": true,
+			"-C": true, "--close-from": true,
+			"-h": true, "--host": true,
+			"-r": true, "--role": true,
+			"-t": true, "--type": true,
+			"-U": true, "--other-user": true,
+			"-D": true, "--chdir": true,
+		},
+	},
+	"doas": {
+		flagsWithArg: map[string]bool{
+			"-u": true,
+			"-C": true,
+		},
+	},
+	"env": {
+		flagsWithArg: map[string]bool{
+			"-u": true, "--unset": true,
+			"-C": true, "--chdir": true,
+			"-S": true, "--split-string": true,
+		},
+		allowsEnvAssign: true,
+	},
+	"xargs": {
+		flagsWithArg: map[string]bool{
+			"-I": true, "-n": true, "--max-args": true,
+			"-s": true, "--max-chars": true,
+			"-L": true, "--max-lines": true,
+			"-d": true, "--delimiter": true,
+			"-E": true, "-eof": true,
+			"-a": true, "--arg-file": true,
+			"-P": true, "--max-procs": true,
+		},
+	},
+	"time": {
+		flagsWithArg: map[string]bool{
+			"-o": true, "--output": true,
+			"-f": true, "--format": true,
+		},
+	},
+	"watch": {
+		flagsWithArg: map[string]bool{
+			"-n": true, "--interval": true,
+			"-d": true, "--differences": true,
+		},
+	},
+	"nohup": {
+		flagsWithArg: map[string]bool{},
+	},
+	"nice": {
+		flagsWithArg: map[string]bool{
+			"-n": true, "--adjustment": true,
+		},
+	},
+	"ionice": {
+		flagsWithArg: map[string]bool{
+			"-c": true, "--class": true,
+			"-n": true, "--classdata": true,
+			"-p": true, "--pid": true,
+		},
+	},
+}
+
+func isIdentStart(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+func isIdentPart(c byte) bool {
+	return isIdentStart(c) || (c >= '0' && c <= '9')
+}
+
+func isEnvAssign(s string) bool {
+	idx := strings.IndexByte(s, '=')
+	if idx <= 0 {
+		return false
+	}
+	name := s[:idx]
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if i == 0 {
+			if !isIdentStart(c) {
+				return false
+			}
+		} else if !isIdentPart(c) {
+			return false
+		}
+	}
+	return true
+}
+
+func isHeredocOp(s string) bool {
+	return strings.HasPrefix(s, "<<<") || strings.HasPrefix(s, "<<-") || strings.HasPrefix(s, "<<")
+}
+
 func extractActiveContext(input string) activeContext {
 	type sepInfo struct {
 		kind        segmentKind
-		afterIndex  int // index in input right after the separator
+		afterIndex  int
 		outerPrefix string
 	}
 
 	var lastSep *sepInfo
-
 	inSingleQuote := false
 	inDoubleQuote := false
-	subshellDepth := 0
-	inBacktick := false
+	escaped := false
 
-	// track the opening position of the innermost open subshell/backtick at depth 0
-	openMarkerEnd := -1 // index right after $( or `
+	var subshellStack []byte
+	openMarkerEnd := -1
 
 	n := len(input)
 	for i := 0; i < n; {
 		c := input[i]
 
-		// single-quote: nothing special inside
-		if c == '\'' && !inDoubleQuote && subshellDepth == 0 && !inBacktick {
-			if inSingleQuote {
-				inSingleQuote = false
-				i++
-				continue
-			}
-			inSingleQuote = true
+		if escaped {
+			escaped = false
+			i++
+			continue
+		}
+
+		if c == '\\' && !inSingleQuote {
+			escaped = true
+			i++
+			continue
+		}
+
+		if c == '\'' && !inDoubleQuote {
+			inSingleQuote = !inSingleQuote
 			i++
 			continue
 		}
@@ -55,58 +177,50 @@ func extractActiveContext(input string) activeContext {
 			continue
 		}
 
-		// double-quote toggle (not inside single-quote)
-		if c == '"' && !inDoubleQuote && subshellDepth == 0 && !inBacktick {
-			inDoubleQuote = true
-			i++
-			continue
-		}
-		if c == '"' && inDoubleQuote && subshellDepth == 0 {
-			inDoubleQuote = false
+		if c == '"' {
+			inDoubleQuote = !inDoubleQuote
 			i++
 			continue
 		}
 
-		// backtick: only at depth 0, not in quotes
-		if c == '`' && !inDoubleQuote && subshellDepth == 0 {
-			if inBacktick {
-				inBacktick = false
-				openMarkerEnd = -1
+		if c == '`' {
+			if len(subshellStack) > 0 && subshellStack[len(subshellStack)-1] == '`' {
+				subshellStack = subshellStack[:len(subshellStack)-1]
+				if len(subshellStack) == 0 {
+					openMarkerEnd = -1
+				}
 			} else {
-				inBacktick = true
-				openMarkerEnd = i + 1
+				if len(subshellStack) == 0 {
+					openMarkerEnd = i + 1
+				}
+				subshellStack = append(subshellStack, '`')
 			}
 			i++
 			continue
 		}
 
-		// $( subshell open — works inside double-quotes too
-		if c == '$' && i+1 < n && input[i+1] == '(' && !inSingleQuote {
-			if subshellDepth == 0 && !inBacktick {
+		if (c == '$' || c == '<' || c == '>') && i+1 < n && input[i+1] == '(' {
+			if len(subshellStack) == 0 {
 				openMarkerEnd = i + 2
 			}
-			subshellDepth++
+			subshellStack = append(subshellStack, '(')
 			i += 2
 			continue
 		}
 
-		// ) closes innermost subshell
-		if c == ')' && subshellDepth > 0 {
-			subshellDepth--
-			if subshellDepth == 0 {
+		if c == ')' && len(subshellStack) > 0 && subshellStack[len(subshellStack)-1] == '(' {
+			subshellStack = subshellStack[:len(subshellStack)-1]
+			if len(subshellStack) == 0 {
 				openMarkerEnd = -1
 			}
 			i++
 			continue
 		}
 
-		// separators only count at top level
-		if !inSingleQuote && !inDoubleQuote && subshellDepth == 0 && !inBacktick {
+		if !inSingleQuote && !inDoubleQuote && len(subshellStack) == 0 {
 			if c == '|' {
 				if i+1 < n && input[i+1] == '|' {
-					// || chain
 					after := i + 2
-					// skip leading space
 					for after < n && input[after] == ' ' {
 						after++
 					}
@@ -118,7 +232,6 @@ func extractActiveContext(input string) activeContext {
 					i += 2
 					continue
 				}
-				// single pipe
 				after := i + 1
 				for after < n && input[after] == ' ' {
 					after++
@@ -164,8 +277,7 @@ func extractActiveContext(input string) activeContext {
 		i++
 	}
 
-	// cursor is inside an open subshell or backtick
-	if subshellDepth > 0 || inBacktick {
+	if len(subshellStack) > 0 {
 		if openMarkerEnd == -1 {
 			return activeContext{kind: segRoot, segment: input}
 		}
@@ -185,4 +297,162 @@ func extractActiveContext(input string) activeContext {
 	}
 
 	return activeContext{kind: segRoot, segment: input}
+}
+
+// ParseContext parses input up to cursorPos into an actionable command context
+func ParseContext(input string, cursorPos int) ParsedContext {
+	if cursorPos < 0 || cursorPos > len(input) {
+		cursorPos = len(input)
+	}
+
+	inSingleQuote := false
+	inDoubleQuote := false
+	escaped := false
+	var quoteChar byte
+
+	for i := 0; i < cursorPos; i++ {
+		c := input[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && !inSingleQuote {
+			escaped = true
+			continue
+		}
+		if c == '\'' && !inDoubleQuote {
+			inSingleQuote = !inSingleQuote
+			continue
+		}
+		if inSingleQuote {
+			continue
+		}
+		if c == '"' {
+			inDoubleQuote = !inDoubleQuote
+			continue
+		}
+	}
+
+	inQuote := inSingleQuote || inDoubleQuote
+	if inSingleQuote {
+		quoteChar = '\''
+	} else if inDoubleQuote {
+		quoteChar = '"'
+	}
+
+	activeCtx := extractActiveContext(input[:cursorPos])
+	inSubshell := activeCtx.kind == segSubshell
+	segment := activeCtx.segment
+	outerPrefix := activeCtx.outerPrefix
+
+	tokens := TokenizeWithSpans(segment)
+
+	heredocIdx := -1
+	for i, tok := range tokens {
+		if isHeredocOp(tok.Value) {
+			heredocIdx = i
+			break
+		}
+	}
+
+	inHeredoc := heredocIdx != -1
+	if inHeredoc {
+		cmd := ""
+		if heredocIdx > 0 {
+			cmd = tokens[0].Value
+		}
+		return ParsedContext{
+			Command:     cmd,
+			ArgIndex:    heredocIdx,
+			InQuote:     inQuote,
+			QuoteChar:   quoteChar,
+			InSubshell:  inSubshell,
+			InHeredoc:   true,
+			LeadingText: outerPrefix,
+			RestSegment: segment,
+		}
+	}
+
+	cmdIdx := 0
+	for cmdIdx < len(tokens) && isEnvAssign(tokens[cmdIdx].Value) {
+		cmdIdx++
+	}
+
+	if cmdIdx < len(tokens) {
+		cmdName := tokens[cmdIdx].Value
+		if rule, ok := knownWrappers[cmdName]; ok {
+			wrapIdx := cmdIdx + 1
+			hasMoreArgs := false
+			for wrapIdx < len(tokens) {
+				tok := tokens[wrapIdx].Value
+				if rule.allowsEnvAssign && isEnvAssign(tok) {
+					wrapIdx++
+					continue
+				}
+				if tok == "--" {
+					wrapIdx++
+					hasMoreArgs = true
+					break
+				}
+				if strings.HasPrefix(tok, "-") {
+					if strings.Contains(tok, "=") {
+						wrapIdx++
+					} else if rule.flagsWithArg[tok] {
+						wrapIdx += 2
+					} else {
+						wrapIdx++
+					}
+					continue
+				}
+				hasMoreArgs = true
+				break
+			}
+
+			if hasMoreArgs && wrapIdx < len(tokens) {
+				cmdIdx = wrapIdx
+			}
+		}
+	}
+
+	var cmd string
+	var realTokens []Token
+	if cmdIdx < len(tokens) {
+		cmd = tokens[cmdIdx].Value
+		realTokens = tokens[cmdIdx:]
+	}
+
+	argIndex := 0
+	if len(realTokens) > 0 {
+		argIndex = len(realTokens) - 1
+	}
+
+	leadingText := outerPrefix
+	restSegment := segment
+	if len(realTokens) > 0 && cmdIdx > 0 {
+		startByte := realTokens[0].Start
+		if startByte <= len(segment) {
+			leadingText += segment[:startByte]
+			restSegment = segment[startByte:]
+		}
+	}
+
+	var args []string
+	if len(realTokens) > 1 {
+		args = make([]string, len(realTokens)-1)
+		for i, rt := range realTokens[1:] {
+			args[i] = rt.Value
+		}
+	}
+
+	return ParsedContext{
+		Command:     cmd,
+		Args:        args,
+		ArgIndex:    argIndex,
+		InQuote:     inQuote,
+		QuoteChar:   quoteChar,
+		InSubshell:  inSubshell,
+		InHeredoc:   inHeredoc,
+		LeadingText: leadingText,
+		RestSegment: restSegment,
+	}
 }

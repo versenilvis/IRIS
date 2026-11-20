@@ -44,3 +44,68 @@ func TestExtractActiveContext(t *testing.T) {
 		})
 	}
 }
+
+func TestParseContext(t *testing.T) {
+	tests := []struct {
+		input        string
+		cursorPos    int
+		wantCommand  string
+		wantArgIndex int
+		wantInQuote  bool
+	}{
+		// Quotes & unclosed quotes
+		{"echo \"abc", -1, "echo", 1, true},
+		{`echo "a\"b"`, -1, "echo", 1, false},
+		{`echo "a\"b`, -1, "echo", 1, true},
+		{`echo 'it'\''s'`, -1, "echo", 1, false},
+		{`echo 'it'\''s`, -1, "echo", 1, true},
+		{`echo "it's"`, -1, "echo", 1, false},
+		{`echo 'it"s'`, -1, "echo", 1, false},
+		{`echo "it's`, -1, "echo", 1, true},
+
+		// Env prefix
+		{"FOO=bar cmd -", -1, "cmd", 1, false},
+		{"A=1 B=2 cmd foo bar", -1, "cmd", 2, false},
+		{"git commit -m a=b", -1, "git", 3, false},
+
+		// Wrappers
+		{"sudo git commit", -1, "git", 1, false},
+		{"sudo -u root git commit", -1, "git", 1, false},
+		{"sudo -E git ", -1, "git", 1, false},
+		{"sudo -", -1, "sudo", 1, false},
+		{"env -i FOO=bar git status", -1, "git", 1, false},
+		{"xargs -I {} git checkout", -1, "git", 1, false},
+
+		// Heredoc
+		{"cat -n <<EOF", -1, "cat", 2, false},
+		{"cat << EOF", -1, "cat", 1, false},
+
+		// Subshell & Backtick
+		{"kill -9 $(lsof -", -1, "lsof", 1, false},
+		{"kill -9 `lsof -", -1, "lsof", 1, false},
+		{"diff <(ls a) <(ls b", -1, "ls", 1, false},
+
+		// Pipe & Chaining
+		{"cat file.txt | grep ", -1, "grep", 1, false},
+		{"cat file.txt | ", -1, "", 0, false},
+		{"git add . && git checkout ", -1, "git", 2, false},
+
+		// Cursor in middle of command
+		{"git commit -m foo", 3, "git", 0, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			got := ParseContext(tt.input, tt.cursorPos)
+			if got.Command != tt.wantCommand {
+				t.Errorf("Command = %q, want %q", got.Command, tt.wantCommand)
+			}
+			if got.ArgIndex != tt.wantArgIndex {
+				t.Errorf("ArgIndex = %d, want %d", got.ArgIndex, tt.wantArgIndex)
+			}
+			if got.InQuote != tt.wantInQuote {
+				t.Errorf("InQuote = %v, want %v", got.InQuote, tt.wantInQuote)
+			}
+		})
+	}
+}

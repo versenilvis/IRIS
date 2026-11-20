@@ -611,11 +611,22 @@ func TestLookup_PipeAndChain(t *testing.T) {
 		{"cat file | grep ", "--color"},
 		{"echo hi && git ", "git commit"},
 		{"kill -9 $(", ""},
+		{"sudo git ", "sudo git commit"},
+		{"FOO=bar git ", "FOO=bar git commit"},
+		{"sudo -u root git ", "sudo -u root git commit"},
+		{"env -i FOO=bar git ", "env -i FOO=bar git commit"},
+		{"cat <<EOF", ""},
+		{"kill -9 `git ", "kill -9 `git commit"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
 			results := Lookup(tt.input)
-			_ = results
+			if tt.input == "cat <<EOF" {
+				if len(results) != 0 {
+					t.Errorf("Lookup(%q) expected 0 results in heredoc; got: %v", tt.input, results)
+				}
+				return
+			}
 			if tt.mustContain != "" {
 				found := false
 				for _, r := range results {

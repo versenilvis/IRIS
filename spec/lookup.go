@@ -123,10 +123,14 @@ func Lookup(input string) []Suggestion {
 		return topLevelSuggestions("", aliases, abbrs)
 	}
 
-	if ctx := extractActiveContext(input); ctx.kind != segRoot {
-		inner := Lookup(ctx.segment)
+	pctx := ParseContext(input, -1)
+	if pctx.InHeredoc {
+		return nil
+	}
+	if pctx.LeadingText != "" && pctx.RestSegment != input {
+		inner := Lookup(pctx.RestSegment)
 		for i := range inner {
-			inner[i].Cmd = ctx.outerPrefix + inner[i].Cmd
+			inner[i].Cmd = pctx.LeadingText + inner[i].Cmd
 		}
 		return inner
 	}
