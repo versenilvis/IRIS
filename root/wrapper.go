@@ -992,8 +992,15 @@ func runWrapper() {
 				SetCurrentAISuggestion(nil)
 				return
 			}
-			logger.Debugf("Render query: '%s', mode: %s", queryForSearch, modeCopy)
-			results := MergeResults(queryForSearch, modeCopy)
+			searchQuery := queryForSearch
+			if modeCopy == "spec" && offsetCopy > 0 {
+				searchQuery = bufCopy
+			}
+			logger.Debugf("Render query: '%s', mode: %s", searchQuery, modeCopy)
+			results := MergeResults(searchQuery, modeCopy)
+			if len(results) == 0 && offsetCopy > 0 && searchQuery != bufCopy {
+				results = MergeResults(bufCopy, modeCopy)
+			}
 			logger.Debugf("Render results found: %d", len(results))
 
 			if len(results) == 0 || (len(results) == 1 && strings.TrimSpace(results[0].Cmd) == strings.TrimSpace(bufCopy) && !strings.HasSuffix(bufCopy, " ")) {
@@ -1005,7 +1012,10 @@ func runWrapper() {
 			if overlay.IsVisible() {
 				b.WriteString(overlay.Clear())
 			}
-			overlay.SetQueryAndItems(queryForSearch, results)
+			overlay.SetQueryAndItems(bufCopy, results)
+			if offsetCopy > 0 {
+				overlay.SetScreenLine(queryForSearch)
+			}
 		} else {
 			if overlay.IsVisible() {
 				b.WriteString(overlay.Clear())
@@ -1252,9 +1262,22 @@ func runWrapper() {
 								}
 							}
 							bufferMu.Lock()
-							naiveBuffer = selected
-							replace := shell.ReplaceLine([]byte(selected), cursorOffset)
-							cursorOffset = 0
+							var tail string
+							if currentMode == "spec" && cursorOffset > 0 && cursorOffset <= len([]rune(naiveBuffer)) {
+								r := []rune(naiveBuffer)
+								tail = string(r[len(r)-cursorOffset:])
+							}
+							newBuffer := selected + tail
+							naiveBuffer = newBuffer
+							replace := shell.ReplaceLine([]byte(newBuffer), cursorOffset)
+							if len(tail) > 0 {
+								for range len([]rune(tail)) {
+									replace = append(replace, 0x1b, '[', 'D')
+								}
+								cursorOffset = len([]rune(tail))
+							} else {
+								cursorOffset = 0
+							}
 							bufferMu.Unlock()
 							_, _ = ptmx.Write(replace)
 
