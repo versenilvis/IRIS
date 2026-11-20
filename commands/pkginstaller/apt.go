@@ -73,8 +73,8 @@ func parseDpkgStatus(data []byte) []CompactPkg {
 	var currentPkg string
 	isInstalled := false
 
-	lines := bytes.Split(data, []byte("\n"))
-	for _, line := range lines {
+	lines := bytes.SplitSeq(data, []byte("\n"))
+	for line := range lines {
 		if bytes.HasPrefix(line, []byte("Package: ")) {
 			if currentPkg != "" && isInstalled && !seen[currentPkg] {
 				seen[currentPkg] = true
