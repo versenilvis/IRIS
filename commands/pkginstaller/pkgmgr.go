@@ -3,11 +3,135 @@ package pkginstaller
 import (
 	"context"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/versenilvis/iris/spec"
 )
+
+type pkgContext int
+
+const (
+	ctxNone pkgContext = iota
+	ctxInstalled
+	ctxRepo
+	ctxLocalFile
+	ctxRepoName
+)
+
+type CompactPkg struct {
+	Name string
+	Desc string
+}
+
+func detectPacmanContext(tokens []string) pkgContext {
+	pm := ""
+	if len(tokens) > 0 {
+		pm = tokens[0]
+	}
+
+	hasRepo := false
+	hasInstalled := false
+	hasFile := false
+	hasRepoName := false
+
+	for i := 1; i < len(tokens); i++ {
+		t := tokens[i]
+		if !strings.HasPrefix(t, "-") {
+			continue
+		}
+		switch {
+		case t == "-Sl":
+			hasRepoName = true
+		case t == "-S" || strings.HasPrefix(t, "-S") || t == "--sync":
+			hasRepo = true
+		case t == "-R" || strings.HasPrefix(t, "-R") || t == "--remove":
+			hasInstalled = true
+		case t == "-Q" || strings.HasPrefix(t, "-Q") || t == "--query":
+			hasInstalled = true
+		case t == "-U" || strings.HasPrefix(t, "-U") || t == "--upgrade":
+			hasFile = true
+		case t == "-D" || strings.HasPrefix(t, "-D") || t == "--database":
+			hasInstalled = true
+		case t == "-F" || strings.HasPrefix(t, "-F") || t == "--files":
+			hasRepo = true
+		}
+	}
+
+	switch {
+	case hasFile:
+		return ctxLocalFile
+	case hasRepoName:
+		return ctxRepoName
+	case hasInstalled:
+		return ctxInstalled
+	case hasRepo:
+		return ctxRepo
+	default:
+		// yay and paru search and install from repos/aur by default on bare arguments
+		if pm == "yay" || pm == "paru" {
+			return ctxRepo
+		}
+		return ctxNone
+	}
+}
+
+func staticRepoNames() []spec.Suggestion {
+	return []spec.Suggestion{
+		{Cmd: "core", Desc: "core repository", Source: "spec"},
+		{Cmd: "extra", Desc: "extra repository", Source: "spec"},
+		{Cmd: "multilib", Desc: "multilib repository", Source: "spec"},
+	}
+}
+
+func filterPrefix(pkgs []CompactPkg, partial, defaultDesc string) []spec.Suggestion {
+	if len(pkgs) == 0 {
+		return nil
+	}
+	if partial == "" {
+		limit := min(50, len(pkgs))
+		res := make([]spec.Suggestion, limit)
+		for i := 0; i < limit; i++ {
+			desc := pkgs[i].Desc
+			if desc == "" {
+				desc = defaultDesc
+			}
+			res[i] = spec.Suggestion{
+				Cmd:    pkgs[i].Name,
+				Desc:   desc,
+				Source: "spec",
+			}
+		}
+		return res
+	}
+
+	lowerPartial := strings.ToLower(partial)
+	idx, _ := slices.BinarySearchFunc(pkgs, lowerPartial, func(p CompactPkg, target string) int {
+		return strings.Compare(strings.ToLower(p.Name), target)
+	})
+
+	var results []spec.Suggestion
+	for i := idx; i < len(pkgs); i++ {
+		if strings.HasPrefix(strings.ToLower(pkgs[i].Name), lowerPartial) {
+			desc := pkgs[i].Desc
+			if desc == "" {
+				desc = defaultDesc
+			}
+			results = append(results, spec.Suggestion{
+				Cmd:    pkgs[i].Name,
+				Desc:   desc,
+				Source: "spec",
+			})
+			if len(results) >= 50 {
+				break
+			}
+		} else {
+			break
+		}
+	}
+	return results
+}
 
 func installedPackageGenerator(pm string) spec.GeneratorFunc {
 	return func(tokens []string, _ string, _ string) []spec.Suggestion {
