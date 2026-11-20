@@ -909,7 +909,9 @@ func runWrapper() {
 		// against the prefix: searching the prefix alone re-ranks on every
 		// keystroke and makes the ghost text flip around behind the cursor
 		queryForSearch := bufCopy
+		var tail string
 		if offsetCopy > 0 && offsetCopy <= len(runes) {
+			tail = string(runes[len(runes)-offsetCopy:])
 			bufCopy = string(runes[:len(runes)-offsetCopy])
 		}
 
@@ -1003,7 +1005,15 @@ func runWrapper() {
 			}
 			logger.Debugf("Render results found: %d", len(results))
 
-			if len(results) == 0 || (len(results) == 1 && strings.TrimSpace(results[0].Cmd) == strings.TrimSpace(bufCopy) && !strings.HasSuffix(bufCopy, " ")) {
+			if offsetCopy > 0 && tail != "" && modeCopy == "spec" {
+				for i := range results {
+					if !strings.HasSuffix(results[i].Cmd, tail) {
+						results[i].Cmd += tail
+					}
+				}
+			}
+
+			if len(results) == 0 || (len(results) == 1 && strings.TrimSpace(results[0].Cmd) == strings.TrimSpace(queryForSearch) && !strings.HasSuffix(bufCopy, " ")) {
 				b.WriteString(overlay.HideMenu(queryForSearch))
 				writeStdout([]byte(b.String()))
 				return
@@ -1253,21 +1263,34 @@ func runWrapper() {
 							activeModeMu.RLock()
 							currentMode := activeMode
 							activeModeMu.RUnlock()
-							if currentMode == "spec" {
-								s := strings.TrimSpace(selected)
-								if strings.HasSuffix(s, "/") || strings.HasSuffix(s, "\\") {
-									selected = s
-								} else {
-									selected = s + " "
-								}
-							}
+
 							bufferMu.Lock()
 							var tail string
 							if currentMode == "spec" && cursorOffset > 0 && cursorOffset <= len([]rune(naiveBuffer)) {
 								r := []rune(naiveBuffer)
 								tail = string(r[len(r)-cursorOffset:])
 							}
-							newBuffer := selected + tail
+
+							newBuffer := selected
+							if currentMode == "spec" {
+								if tail != "" && strings.HasSuffix(selected, tail) {
+									body := strings.TrimSuffix(selected, tail)
+									body = strings.TrimSpace(body)
+									if strings.HasSuffix(body, "/") || strings.HasSuffix(body, "\\") {
+										newBuffer = body + tail
+									} else {
+										newBuffer = body + " " + tail
+									}
+								} else {
+									s := strings.TrimSpace(selected)
+									if strings.HasSuffix(s, "/") || strings.HasSuffix(s, "\\") {
+										newBuffer = s
+									} else {
+										newBuffer = s + " "
+									}
+								}
+							}
+
 							naiveBuffer = newBuffer
 							replace := shell.ReplaceLine([]byte(newBuffer), cursorOffset)
 							if len(tail) > 0 {
