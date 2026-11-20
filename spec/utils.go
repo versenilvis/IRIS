@@ -4,42 +4,115 @@ import (
 	"strings"
 )
 
-// SplitAliasTokens parses the input string into shell-like tokens handling quotes
-// example: SplitAliasTokens("git commit -m \"hello world\"")
-func Tokenize(s string) []string {
-	tokens := []string{}
+// Token represents a parsed command token with its raw text and boundary spans
+type Token struct {
+	Value string
+	Raw   string
+	Start int
+	End   int
+}
+
+// TokenizeWithSpans parses the input string into tokens while preserving raw quote bounds
+func TokenizeWithSpans(s string) []Token {
+	if s == "" {
+		return []Token{{Value: "", Raw: "", Start: 0, End: 0}}
+	}
+
+	var tokens []Token
 	var current strings.Builder
 	inQuote := false
 	var quoteChar rune
-
 	escaped := false
-	for _, c := range s {
+	tokenStart := -1
+	hasTrailingSpace := false
+
+	for i, c := range s {
 		if escaped {
 			current.WriteRune(c)
 			escaped = false
 			continue
 		}
 
-		switch {
-		case c == '\\':
+		if c == '\\' {
+			if tokenStart == -1 {
+				tokenStart = i
+			}
 			escaped = true
-		case !inQuote && (c == '"' || c == '\''):
+			continue
+		}
+
+		if !inQuote && (c == '"' || c == '\'') {
+			if tokenStart == -1 {
+				tokenStart = i
+			}
 			inQuote = true
 			quoteChar = c
-		case inQuote && c == quoteChar:
-			inQuote = false
-		case c == ' ' && !inQuote:
-			if current.Len() > 0 {
-				tokens = append(tokens, current.String())
-				current.Reset()
-			}
-		default:
-			current.WriteRune(c)
+			continue
 		}
+
+		if inQuote && c == quoteChar {
+			inQuote = false
+			continue
+		}
+
+		if c == ' ' && !inQuote {
+			if tokenStart != -1 {
+				tokens = append(tokens, Token{
+					Value: current.String(),
+					Raw:   s[tokenStart:i],
+					Start: tokenStart,
+					End:   i,
+				})
+				current.Reset()
+				tokenStart = -1
+			}
+			hasTrailingSpace = true
+			continue
+		}
+
+		hasTrailingSpace = false
+		if tokenStart == -1 {
+			tokenStart = i
+		}
+		current.WriteRune(c)
 	}
 
-	tokens = append(tokens, current.String())
+	if tokenStart != -1 {
+		tokens = append(tokens, Token{
+			Value: current.String(),
+			Raw:   s[tokenStart:],
+			Start: tokenStart,
+			End:   len(s),
+		})
+	} else if hasTrailingSpace {
+		tokens = append(tokens, Token{
+			Value: "",
+			Raw:   "",
+			Start: len(s),
+			End:   len(s),
+		})
+	}
+
+	if len(tokens) == 0 {
+		tokens = append(tokens, Token{
+			Value: "",
+			Raw:   "",
+			Start: len(s),
+			End:   len(s),
+		})
+	}
+
 	return tokens
+}
+
+// Tokenize parses the input string into shell-like tokens handling quotes
+func Tokenize(s string) []string {
+	toks := TokenizeWithSpans(s)
+	res := make([]string, len(toks))
+	for i, t := range toks {
+		res[i] = t.Value
+	}
+	return res
 }
 
 // HasPrefix checks if s starts with prefix using case-insensitive matching
