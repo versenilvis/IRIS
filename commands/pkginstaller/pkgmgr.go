@@ -618,8 +618,8 @@ func init() {
 		Name:        "dnf",
 		Description: "Fedora/RHEL package manager",
 		Subcommands: []spec.Subcommand{
-			{Name: "install", Description: "install packages"},
-			{Name: "remove", Description: "remove packages", Generator: installedPackageGenerator("dnf")},
+			{Name: "install", Description: "install packages", Generator: dnfInstallGenerator()},
+			{Name: "remove", Description: "remove packages", Generator: dnfInstalledGenerator("dnf")},
 			{Name: "update", Description: "update packages"},
 			{Name: "upgrade", Description: "upgrade system"},
 			{Name: "search", Description: "search packages"},
@@ -649,8 +649,8 @@ func init() {
 		Name:        "yum",
 		Description: "RHEL/CentOS package manager (legacy)",
 		Subcommands: []spec.Subcommand{
-			{Name: "install", Description: "install packages"},
-			{Name: "remove", Description: "remove packages", Generator: installedPackageGenerator("yum")},
+			{Name: "install", Description: "install packages", Generator: dnfInstallGenerator()},
+			{Name: "remove", Description: "remove packages", Generator: dnfInstalledGenerator("yum")},
 			{Name: "update", Description: "update packages"},
 			{Name: "search", Description: "search packages"},
 			{Name: "info", Description: "show package info"},
