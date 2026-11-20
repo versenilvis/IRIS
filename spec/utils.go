@@ -24,6 +24,7 @@ func TokenizeWithSpans(s string) []Token {
 	inSingleQuote := false
 	inDoubleQuote := false
 	escaped := false
+	arithDepth := 0
 	var subshellStack []byte
 	tokenStart := -1
 	hasTrailingSpace := false
@@ -91,6 +92,28 @@ func TokenizeWithSpans(s string) []Token {
 				subshellStack = append(subshellStack, '`')
 			}
 			current.WriteByte('`')
+			i++
+			continue
+		}
+
+		// arithmetic expansion $((...))
+		if c == '$' && i+2 < n && s[i+1] == '(' && s[i+2] == '(' && !inSingleQuote {
+			if tokenStart == -1 {
+				tokenStart = i
+			}
+			arithDepth++
+			current.WriteString("$((")
+			i += 3
+			continue
+		}
+		if c == ')' && i+1 < n && s[i+1] == ')' && arithDepth > 0 {
+			arithDepth--
+			current.WriteString("))")
+			i += 2
+			continue
+		}
+		if arithDepth > 0 {
+			current.WriteByte(c)
 			i++
 			continue
 		}

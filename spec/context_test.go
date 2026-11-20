@@ -27,6 +27,10 @@ func TestExtractActiveContext(t *testing.T) {
 		{`echo "$(date)" | grep `, segPipeRHS, "grep ", `echo "$(date)" | `},
 		{"ps aux | grep node | awk ", segPipeRHS, "awk ", "ps aux | grep node | "},
 		{"a && b && c ", segChainRHS, "c ", "a && b && "},
+		{"echo $(echo $(ls -", segSubshell, "ls -", "echo $(echo $("},
+		{`echo $(echo "a)b" ls -`, segSubshell, `echo "a)b" ls -`, "echo $("},
+		{"echo $((1+2)) -", segRoot, "echo $((1+2)) -", ""},
+		{"cat <<EOF | grep -", segPipeRHS, "grep -", "cat <<EOF | "},
 	}
 
 	for _, tt := range tests {
@@ -47,51 +51,79 @@ func TestExtractActiveContext(t *testing.T) {
 
 func TestParseContext(t *testing.T) {
 	tests := []struct {
-		input        string
-		cursorPos    int
-		wantCommand  string
-		wantArgIndex int
-		wantInQuote  bool
+		input             string
+		cursorPos         int
+		wantCommand       string
+		wantArgIndex      int
+		wantInQuote       bool
+		wantInHeredoc     bool
+		wantLeadingText   string
+		wantSubshellDepth int
 	}{
-		// Quotes & unclosed quotes
-		{"echo \"abc", -1, "echo", 1, true},
-		{`echo "a\"b"`, -1, "echo", 1, false},
-		{`echo "a\"b`, -1, "echo", 1, true},
-		{`echo 'it'\''s'`, -1, "echo", 1, false},
-		{`echo 'it'\''s`, -1, "echo", 1, true},
-		{`echo "it's"`, -1, "echo", 1, false},
-		{`echo 'it"s'`, -1, "echo", 1, false},
-		{`echo "it's`, -1, "echo", 1, true},
+		// quotes & unclosed quotes
+		{"echo \"abc", -1, "echo", 1, true, false, "", 0},
+		{`echo "a\"b"`, -1, "echo", 1, false, false, "", 0},
+		{`echo "a\"b`, -1, "echo", 1, true, false, "", 0},
+		{`echo 'it'\''s'`, -1, "echo", 1, false, false, "", 0},
+		{`echo 'it'\''s`, -1, "echo", 1, true, false, "", 0},
+		{`echo "it's"`, -1, "echo", 1, false, false, "", 0},
+		{`echo 'it"s'`, -1, "echo", 1, false, false, "", 0},
+		{`echo "it's`, -1, "echo", 1, true, false, "", 0},
 
-		// Env prefix
-		{"FOO=bar cmd -", -1, "cmd", 1, false},
-		{"A=1 B=2 cmd foo bar", -1, "cmd", 2, false},
-		{"git commit -m a=b", -1, "git", 3, false},
+		// mid-line cursor in quotes: "echo \"abc\"" with cursor at index 8 (between b and c)
+		{`echo "abc"`, 8, "echo", 1, true, false, "", 0},
 
-		// Wrappers
-		{"sudo git commit", -1, "git", 1, false},
-		{"sudo -u root git commit", -1, "git", 1, false},
-		{"sudo -E git ", -1, "git", 1, false},
-		{"sudo -", -1, "sudo", 1, false},
-		{"env -i FOO=bar git status", -1, "git", 1, false},
-		{"xargs -I {} git checkout", -1, "git", 1, false},
+		// env prefix
+		{"FOO=bar cmd -", -1, "cmd", 1, false, false, "FOO=bar ", 0},
+		{"A=1 B=2 cmd foo bar", -1, "cmd", 2, false, false, "A=1 B=2 ", 0},
+		{"git commit -m a=b", -1, "git", 3, false, false, "", 0},
 
-		// Heredoc
-		{"cat -n <<EOF", -1, "cat", 2, false},
-		{"cat << EOF", -1, "cat", 1, false},
+		// env prefix after pipe / &&
+		{"cat f | A=1 grep -", -1, "grep", 1, false, false, "cat f | A=1 ", 0},
+		{"a && B=2 cmd -", -1, "cmd", 1, false, false, "a && B=2 ", 0},
 
-		// Subshell & Backtick
-		{"kill -9 $(lsof -", -1, "lsof", 1, false},
-		{"kill -9 `lsof -", -1, "lsof", 1, false},
-		{"diff <(ls a) <(ls b", -1, "ls", 1, false},
+		// wrappers
+		{"sudo git commit", -1, "git", 1, false, false, "sudo ", 0},
+		{"sudo -u root git commit", -1, "git", 1, false, false, "sudo -u root ", 0},
+		{"sudo -E git ", -1, "git", 1, false, false, "sudo -E ", 0},
+		{"sudo -", -1, "sudo", 1, false, false, "", 0},
+		{"sudo ", -1, "", 0, false, false, "sudo ", 0},
+		{"sudo -u ", -1, "sudo", 2, false, false, "", 0},
+		{"sudo FOO=bar git -", -1, "git", 1, false, false, "sudo FOO=bar ", 0},
+		{"sudo -- git -", -1, "git", 1, false, false, "sudo -- ", 0},
+		{"env -u NAME git -", -1, "git", 1, false, false, "env -u NAME ", 0},
+		{"env -i FOO=bar git status", -1, "git", 1, false, false, "env -i FOO=bar ", 0},
+		{"xargs -I {} git checkout", -1, "git", 1, false, false, "xargs -I {} ", 0},
+		{"mywrapper -v git -", -1, "git", 1, false, false, "mywrapper -v ", 0},
 
-		// Pipe & Chaining
-		{"cat file.txt | grep ", -1, "grep", 1, false},
-		{"cat file.txt | ", -1, "", 0, false},
-		{"git add . && git checkout ", -1, "git", 2, false},
+		// heredoc & here-strings
+		{"cat -n <<EOF", -1, "cat", 2, false, true, "", 0},
+		{"cat << EOF", -1, "cat", 2, false, true, "", 0},
+		{"cat <<", -1, "cat", 1, false, true, "", 0},
+		{"cat << ", -1, "cat", 2, false, true, "", 0},
+		{`cat <<< "str"`, -1, "cat", 2, false, false, "", 0},
+		{"cat <<EOF | grep -", -1, "grep", 1, false, false, "cat <<EOF | ", 0},
 
-		// Cursor in middle of command
-		{"git commit -m foo", 3, "git", 0, false},
+		// subshells & backticks
+		{"kill -9 $(lsof -", -1, "lsof", 1, false, false, "kill -9 $(", 1},
+		{"kill -9 $(lsof -t -i:8081)", -1, "kill", 2, false, false, "", 0},
+		{"kill -9 `lsof -", -1, "lsof", 1, false, false, "kill -9 `", 1},
+		{"diff <(ls a) <(ls b", -1, "ls", 1, false, false, "diff <(ls a) <(", 1},
+		{"echo $(echo $(ls -", -1, "ls", 1, false, false, "echo $(echo $(", 2},
+		{`echo $(echo "a)b" ls -`, -1, "echo", 3, false, false, "echo $(", 1},
+		{"echo $((1+2)) -", -1, "echo", 2, false, false, "", 0},
+		{"echo `ls` -", -1, "echo", 2, false, false, "", 0},
+
+		// mid-line cursor in subshell: "echo $(ls -) foo" with cursor at index 11 (after -)
+		{"echo $(ls -) foo", 11, "ls", 1, false, false, "echo $(", 1},
+
+		// pipe & chaining
+		{"cat file.txt | grep ", -1, "grep", 1, false, false, "cat file.txt | ", 0},
+		{"cat file.txt | ", -1, "", 0, false, false, "cat file.txt | ", 0},
+		{"git add . && git checkout ", -1, "git", 2, false, false, "git add . && ", 0},
+
+		// cursor in middle of command: "git commit -m foo" with cursorPos 3 (on "git")
+		{"git commit -m foo", 3, "git", 0, false, false, "", 0},
 	}
 
 	for _, tt := range tests {
@@ -105,6 +137,15 @@ func TestParseContext(t *testing.T) {
 			}
 			if got.InQuote != tt.wantInQuote {
 				t.Errorf("InQuote = %v, want %v", got.InQuote, tt.wantInQuote)
+			}
+			if got.InHeredoc != tt.wantInHeredoc {
+				t.Errorf("InHeredoc = %v, want %v", got.InHeredoc, tt.wantInHeredoc)
+			}
+			if got.LeadingText != tt.wantLeadingText {
+				t.Errorf("LeadingText = %q, want %q", got.LeadingText, tt.wantLeadingText)
+			}
+			if got.SubshellDepth != tt.wantSubshellDepth {
+				t.Errorf("SubshellDepth = %d, want %d", got.SubshellDepth, tt.wantSubshellDepth)
 			}
 		})
 	}

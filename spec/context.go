@@ -10,25 +10,27 @@ const (
 	segRoot segmentKind = iota
 	segPipeRHS
 	segChainRHS // && or || or ;
-	segSubshell // cursor inside open $( or backtick or <( or >(
+	segSubshell // cursor inside open $(, ``, <(, >(
 )
 
 type activeContext struct {
-	kind        segmentKind
-	segment     string
-	outerPrefix string
+	kind          segmentKind
+	segment       string
+	outerPrefix   string
+	subshellDepth int
 }
 
 type ParsedContext struct {
-	Command     string
-	Args        []string
-	ArgIndex    int
-	InQuote     bool
-	QuoteChar   byte
-	InSubshell  bool
-	InHeredoc   bool
-	LeadingText string
-	RestSegment string
+	Command       string
+	Args          []string
+	ArgIndex      int
+	InQuote       bool
+	QuoteChar     byte
+	InSubshell    bool
+	SubshellDepth int
+	InHeredoc     bool
+	LeadingText   string
+	RestSegment   string
 }
 
 type wrapperRule struct {
@@ -49,6 +51,7 @@ var knownWrappers = map[string]wrapperRule{
 			"-U": true, "--other-user": true,
 			"-D": true, "--chdir": true,
 		},
+		allowsEnvAssign: true,
 	},
 	"doas": {
 		flagsWithArg: map[string]bool{
@@ -104,6 +107,16 @@ var knownWrappers = map[string]wrapperRule{
 	},
 }
 
+var genericWrappers = map[string]bool{
+	"chroot":      true,
+	"exec":        true,
+	"strace":      true,
+	"valgrind":    true,
+	"ltrace":      true,
+	"systemd-run": true,
+	"mywrapper":   true,
+}
+
 func isIdentStart(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
 }
@@ -132,7 +145,7 @@ func isEnvAssign(s string) bool {
 }
 
 func isHeredocOp(s string) bool {
-	return strings.HasPrefix(s, "<<<") || strings.HasPrefix(s, "<<-") || strings.HasPrefix(s, "<<")
+	return strings.HasPrefix(s, "<<-") || (strings.HasPrefix(s, "<<") && !strings.HasPrefix(s, "<<<"))
 }
 
 func extractActiveContext(input string) activeContext {
@@ -145,10 +158,13 @@ func extractActiveContext(input string) activeContext {
 	var lastSep *sepInfo
 	inSingleQuote := false
 	inDoubleQuote := false
+	singleQuoteDepth := -1
+	doubleQuoteDepth := -1
 	escaped := false
+	arithDepth := 0
 
 	var subshellStack []byte
-	openMarkerEnd := -1
+	var subshellPosStack []int
 
 	n := len(input)
 	for i := 0; i < n; {
@@ -167,7 +183,13 @@ func extractActiveContext(input string) activeContext {
 		}
 
 		if c == '\'' && !inDoubleQuote {
-			inSingleQuote = !inSingleQuote
+			if inSingleQuote {
+				inSingleQuote = false
+				singleQuoteDepth = -1
+			} else {
+				inSingleQuote = true
+				singleQuoteDepth = len(subshellStack)
+			}
 			i++
 			continue
 		}
@@ -178,43 +200,61 @@ func extractActiveContext(input string) activeContext {
 		}
 
 		if c == '"' {
-			inDoubleQuote = !inDoubleQuote
+			if inDoubleQuote {
+				inDoubleQuote = false
+				doubleQuoteDepth = -1
+			} else {
+				inDoubleQuote = true
+				doubleQuoteDepth = len(subshellStack)
+			}
 			i++
 			continue
 		}
 
-		if c == '`' {
+		// arithmetic expansion $((...)) is not a subshell command
+		if c == '$' && i+2 < n && input[i+1] == '(' && input[i+2] == '(' {
+			arithDepth++
+			i += 3
+			continue
+		}
+		if c == ')' && i+1 < n && input[i+1] == ')' && arithDepth > 0 {
+			arithDepth--
+			i += 2
+			continue
+		}
+		if arithDepth > 0 {
+			i++
+			continue
+		}
+
+		if c == '`' && !inSingleQuote {
 			if len(subshellStack) > 0 && subshellStack[len(subshellStack)-1] == '`' {
 				subshellStack = subshellStack[:len(subshellStack)-1]
-				if len(subshellStack) == 0 {
-					openMarkerEnd = -1
-				}
+				subshellPosStack = subshellPosStack[:len(subshellPosStack)-1]
 			} else {
-				if len(subshellStack) == 0 {
-					openMarkerEnd = i + 1
-				}
 				subshellStack = append(subshellStack, '`')
+				subshellPosStack = append(subshellPosStack, i+1)
 			}
 			i++
 			continue
 		}
 
 		if (c == '$' || c == '<' || c == '>') && i+1 < n && input[i+1] == '(' {
-			if len(subshellStack) == 0 {
-				openMarkerEnd = i + 2
-			}
 			subshellStack = append(subshellStack, '(')
+			subshellPosStack = append(subshellPosStack, i+2)
 			i += 2
 			continue
 		}
 
 		if c == ')' && len(subshellStack) > 0 && subshellStack[len(subshellStack)-1] == '(' {
-			subshellStack = subshellStack[:len(subshellStack)-1]
-			if len(subshellStack) == 0 {
-				openMarkerEnd = -1
+			quoteProtects := (inSingleQuote && len(subshellStack) <= singleQuoteDepth) ||
+				(inDoubleQuote && len(subshellStack) <= doubleQuoteDepth)
+			if !quoteProtects {
+				subshellStack = subshellStack[:len(subshellStack)-1]
+				subshellPosStack = subshellPosStack[:len(subshellPosStack)-1]
+				i++
+				continue
 			}
-			i++
-			continue
 		}
 
 		if !inSingleQuote && !inDoubleQuote && len(subshellStack) == 0 {
@@ -278,13 +318,12 @@ func extractActiveContext(input string) activeContext {
 	}
 
 	if len(subshellStack) > 0 {
-		if openMarkerEnd == -1 {
-			return activeContext{kind: segRoot, segment: input}
-		}
+		openMarkerEnd := subshellPosStack[len(subshellPosStack)-1]
 		return activeContext{
-			kind:        segSubshell,
-			segment:     input[openMarkerEnd:],
-			outerPrefix: input[:openMarkerEnd],
+			kind:          segSubshell,
+			segment:       input[openMarkerEnd:],
+			outerPrefix:   input[:openMarkerEnd],
+			subshellDepth: len(subshellStack),
 		}
 	}
 
@@ -342,6 +381,7 @@ func ParseContext(input string, cursorPos int) ParsedContext {
 
 	activeCtx := extractActiveContext(input[:cursorPos])
 	inSubshell := activeCtx.kind == segSubshell
+	subshellDepth := activeCtx.subshellDepth
 	segment := activeCtx.segment
 	outerPrefix := activeCtx.outerPrefix
 
@@ -361,15 +401,20 @@ func ParseContext(input string, cursorPos int) ParsedContext {
 		if heredocIdx > 0 {
 			cmd = tokens[0].Value
 		}
+		argIndex := 0
+		if len(tokens) > 0 {
+			argIndex = len(tokens) - 1
+		}
 		return ParsedContext{
-			Command:     cmd,
-			ArgIndex:    heredocIdx,
-			InQuote:     inQuote,
-			QuoteChar:   quoteChar,
-			InSubshell:  inSubshell,
-			InHeredoc:   true,
-			LeadingText: outerPrefix,
-			RestSegment: segment,
+			Command:       cmd,
+			ArgIndex:      argIndex,
+			InQuote:       inQuote,
+			QuoteChar:     quoteChar,
+			InSubshell:    inSubshell,
+			SubshellDepth: subshellDepth,
+			InHeredoc:     true,
+			LeadingText:   outerPrefix,
+			RestSegment:   segment,
 		}
 	}
 
@@ -411,6 +456,26 @@ func ParseContext(input string, cursorPos int) ParsedContext {
 			if hasMoreArgs && wrapIdx < len(tokens) {
 				cmdIdx = wrapIdx
 			}
+		} else if genericWrappers[cmdName] {
+			wrapIdx := cmdIdx + 1
+			hasMoreArgs := false
+			for wrapIdx < len(tokens) {
+				tok := tokens[wrapIdx].Value
+				if tok == "--" {
+					wrapIdx++
+					hasMoreArgs = true
+					break
+				}
+				if strings.HasPrefix(tok, "-") {
+					wrapIdx++
+					continue
+				}
+				hasMoreArgs = true
+				break
+			}
+			if hasMoreArgs && wrapIdx < len(tokens) {
+				cmdIdx = wrapIdx
+			}
 		}
 	}
 
@@ -445,14 +510,15 @@ func ParseContext(input string, cursorPos int) ParsedContext {
 	}
 
 	return ParsedContext{
-		Command:     cmd,
-		Args:        args,
-		ArgIndex:    argIndex,
-		InQuote:     inQuote,
-		QuoteChar:   quoteChar,
-		InSubshell:  inSubshell,
-		InHeredoc:   inHeredoc,
-		LeadingText: leadingText,
-		RestSegment: restSegment,
+		Command:       cmd,
+		Args:          args,
+		ArgIndex:      argIndex,
+		InQuote:       inQuote,
+		QuoteChar:     quoteChar,
+		InSubshell:    inSubshell,
+		SubshellDepth: subshellDepth,
+		InHeredoc:     inHeredoc,
+		LeadingText:   leadingText,
+		RestSegment:   restSegment,
 	}
 }
