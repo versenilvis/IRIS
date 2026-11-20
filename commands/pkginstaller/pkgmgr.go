@@ -1,10 +1,19 @@
 package pkginstaller
 
 import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/versenilvis/iris/spec"
@@ -23,6 +32,260 @@ const (
 type CompactPkg struct {
 	Name string
 	Desc string
+}
+
+type PacmanCache struct {
+	mu sync.RWMutex
+
+	installedPkgs  []CompactPkg
+	installedMtime time.Time
+
+	repoPkgs     []CompactPkg
+	syncMtime    time.Time
+	isRefreshing atomic.Bool
+}
+
+var (
+	globalPacmanCache *PacmanCache
+	pacmanCacheOnce   sync.Once
+)
+
+func getPacmanCache() *PacmanCache {
+	pacmanCacheOnce.Do(func() {
+		c := &PacmanCache{}
+		c.refreshInstalled()
+		c.initRepoCache()
+		globalPacmanCache = c
+	})
+	return globalPacmanCache
+}
+
+func (c *PacmanCache) refreshInstalled() {
+	stat, err := os.Stat("/var/lib/pacman/local")
+	if err != nil {
+		return
+	}
+
+	c.mu.RLock()
+	if !c.installedMtime.IsZero() && stat.ModTime().Equal(c.installedMtime) {
+		c.mu.RUnlock()
+		return
+	}
+	c.mu.RUnlock()
+
+	entries, err := os.ReadDir("/var/lib/pacman/local")
+	if err != nil {
+		return
+	}
+
+	pkgs := make([]CompactPkg, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		// package dir is formatted as <pkgname>-<pkgver>-<pkgrel>
+		lastDash := strings.LastIndex(name, "-")
+		if lastDash > 0 {
+			prevDash := strings.LastIndex(name[:lastDash], "-")
+			if prevDash > 0 {
+				name = name[:prevDash]
+			}
+		}
+		pkgs = append(pkgs, CompactPkg{
+			Name: name,
+			Desc: "installed",
+		})
+	}
+
+	slices.SortFunc(pkgs, func(a, b CompactPkg) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+
+	c.mu.Lock()
+	c.installedPkgs = pkgs
+	c.installedMtime = stat.ModTime()
+	c.mu.Unlock()
+}
+
+func (c *PacmanCache) GetInstalled(partial string) []spec.Suggestion {
+	if stat, err := os.Stat("/var/lib/pacman/local"); err == nil {
+		c.mu.RLock()
+		needRefresh := stat.ModTime().After(c.installedMtime)
+		c.mu.RUnlock()
+		if needRefresh {
+			c.refreshInstalled()
+		}
+	}
+
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return filterPrefix(c.installedPkgs, partial, "installed")
+}
+
+func (c *PacmanCache) initRepoCache() {
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		yayCache := filepath.Join(home, ".cache/yay/completion.cache")
+		if stat, err := os.Stat(yayCache); err == nil && time.Since(stat.ModTime()) < 7*24*time.Hour {
+			c.loadFlatCache(yayCache, stat.ModTime())
+			return
+		}
+
+		irisCache := filepath.Join(home, ".cache/iris/pacman_sync.cache")
+		if stat, err := os.Stat(irisCache); err == nil {
+			syncStat, sErr := os.Stat("/var/lib/pacman/sync")
+			if sErr == nil && !syncStat.ModTime().After(stat.ModTime()) {
+				c.loadFlatCache(irisCache, stat.ModTime())
+				return
+			}
+		}
+	}
+
+	go c.triggerBackgroundSyncRefresh()
+}
+
+func (c *PacmanCache) loadFlatCache(path string, modTime time.Time) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+
+	pkgs := make([]CompactPkg, 0, 30000)
+	scanner := bufio.NewScanner(f)
+	buf := make([]byte, 64*1024)
+	scanner.Buffer(buf, 1024*1024)
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		idx := strings.IndexByte(line, '\t')
+		if idx > 0 {
+			pkgs = append(pkgs, CompactPkg{Name: line[:idx], Desc: line[idx+1:]})
+		} else if line != "" {
+			pkgs = append(pkgs, CompactPkg{Name: line, Desc: "repo"})
+		}
+	}
+
+	slices.SortFunc(pkgs, func(a, b CompactPkg) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+
+	c.mu.Lock()
+	c.repoPkgs = pkgs
+	c.syncMtime = modTime
+	c.mu.Unlock()
+}
+
+func parseDesc(data []byte) (string, string) {
+	var name, desc string
+	lines := bytes.Split(data, []byte("\n"))
+	for i := 0; i < len(lines); i++ {
+		line := bytes.TrimSpace(lines[i])
+		if bytes.Equal(line, []byte("%NAME%")) && i+1 < len(lines) {
+			name = string(bytes.TrimSpace(lines[i+1]))
+			i++
+		} else if bytes.Equal(line, []byte("%DESC%")) && i+1 < len(lines) {
+			desc = string(bytes.TrimSpace(lines[i+1]))
+			i++
+		}
+		if name != "" && desc != "" {
+			break
+		}
+	}
+	return name, desc
+}
+
+func (c *PacmanCache) triggerBackgroundSyncRefresh() {
+	if !c.isRefreshing.CompareAndSwap(false, true) {
+		return
+	}
+	defer c.isRefreshing.Store(false)
+
+	syncStat, err := os.Stat("/var/lib/pacman/sync")
+	if err != nil {
+		return
+	}
+
+	files, err := filepath.Glob("/var/lib/pacman/sync/*.db")
+	if err != nil || len(files) == 0 {
+		return
+	}
+
+	pkgs := make([]CompactPkg, 0, 30000)
+	seen := make(map[string]bool)
+
+	for _, dbPath := range files {
+		f, err := os.Open(dbPath)
+		if err != nil {
+			continue
+		}
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			_ = f.Close()
+			continue
+		}
+		tr := tar.NewReader(gz)
+		var buf bytes.Buffer
+		for {
+			hdr, err := tr.Next()
+			if err != nil {
+				break
+			}
+			if !strings.HasSuffix(hdr.Name, "/desc") {
+				continue
+			}
+			buf.Reset()
+			_, _ = io.Copy(&buf, tr)
+			name, desc := parseDesc(buf.Bytes())
+			if name != "" && !seen[name] {
+				seen[name] = true
+				pkgs = append(pkgs, CompactPkg{Name: name, Desc: desc})
+			}
+		}
+		_ = gz.Close()
+		_ = f.Close()
+	}
+
+	slices.SortFunc(pkgs, func(a, b CompactPkg) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		irisCacheDir := filepath.Join(home, ".cache/iris")
+		_ = os.MkdirAll(irisCacheDir, 0o755)
+		irisCacheFile := filepath.Join(irisCacheDir, "pacman_sync.cache")
+
+		var outBuf bytes.Buffer
+		for _, p := range pkgs {
+			outBuf.WriteString(p.Name)
+			outBuf.WriteByte('\t')
+			outBuf.WriteString(p.Desc)
+			outBuf.WriteByte('\n')
+		}
+		_ = os.WriteFile(irisCacheFile, outBuf.Bytes(), 0o644)
+	}
+
+	c.mu.Lock()
+	c.repoPkgs = pkgs
+	c.syncMtime = syncStat.ModTime()
+	c.mu.Unlock()
+}
+
+func (c *PacmanCache) GetRepo(partial string) []spec.Suggestion {
+	if syncStat, err := os.Stat("/var/lib/pacman/sync"); err == nil {
+		c.mu.RLock()
+		needRefresh := syncStat.ModTime().After(c.syncMtime)
+		c.mu.RUnlock()
+		if needRefresh {
+			go c.triggerBackgroundSyncRefresh()
+		}
+	}
+
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return filterPrefix(c.repoPkgs, partial, "repo")
 }
 
 func detectPacmanContext(tokens []string) pkgContext {

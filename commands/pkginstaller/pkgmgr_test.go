@@ -1,7 +1,9 @@
 package pkginstaller
 
 import (
+	"os"
 	"testing"
+	"time"
 )
 
 func TestDetectPacmanContext(t *testing.T) {
@@ -96,4 +98,53 @@ func TestFilterPrefix(t *testing.T) {
 			t.Fatalf("expected nil for empty slice, got %v", res)
 		}
 	})
+}
+
+func TestParseDesc(t *testing.T) {
+	data := []byte(`%FILENAME%
+ripgrep-14.1.0-1-x86_64.pkg.tar.zst
+
+%NAME%
+ripgrep
+
+%BASE%
+ripgrep
+
+%VERSION%
+14.1.0-1
+
+%DESC%
+A search tool that combines the usability of The Silver Searcher with the raw speed of grep
+
+%CSIZE%
+1457812
+`)
+
+	name, desc := parseDesc(data)
+	if name != "ripgrep" {
+		t.Errorf("expected name 'ripgrep', got %q", name)
+	}
+	if desc != "A search tool that combines the usability of The Silver Searcher with the raw speed of grep" {
+		t.Errorf("expected desc 'A search tool...', got %q", desc)
+	}
+}
+
+func TestPacmanCacheLoadFlatCache(t *testing.T) {
+	tmpDir := t.TempDir()
+	cachePath := tmpDir + "/test_cache.tsv"
+	content := "curl\textra\nneovim\textra\nripgrep\textra\ngit\tcore\n"
+	if err := os.WriteFile(cachePath, []byte(content), 0o644); err != nil {
+		t.Fatalf("failed to write test cache file: %v", err)
+	}
+
+	cache := &PacmanCache{}
+	cache.loadFlatCache(cachePath, time.Now())
+
+	res := cache.GetRepo("neo")
+	if len(res) != 1 || res[0].Cmd != "neovim" {
+		t.Fatalf("expected ['neovim'], got %v", res)
+	}
+	if res[0].Desc != "extra" {
+		t.Errorf("expected desc 'extra', got %q", res[0].Desc)
+	}
 }
