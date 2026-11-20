@@ -3,6 +3,7 @@ package pkginstaller
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -191,7 +192,10 @@ func (c *BrewCache) triggerBackgroundRepoRefresh() {
 		return
 	}
 
-	outFormulae, err := exec.Command("brew", "formulae").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	outFormulae, err := exec.CommandContext(ctx, "brew", "formulae").Output()
 	if err != nil {
 		return
 	}
@@ -204,7 +208,7 @@ func (c *BrewCache) triggerBackgroundRepoRefresh() {
 		}
 	}
 
-	if outCasks, err := exec.Command("brew", "casks").Output(); err == nil {
+	if outCasks, err := exec.CommandContext(ctx, "brew", "casks").Output(); err == nil {
 		for line := range strings.SplitSeq(string(outCasks), "\n") {
 			line = strings.TrimSpace(line)
 			if line != "" {

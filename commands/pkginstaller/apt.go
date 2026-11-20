@@ -3,6 +3,7 @@ package pkginstaller
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -169,7 +170,10 @@ func (c *AptCache) triggerBackgroundRepoRefresh() {
 		return
 	}
 
-	out, err := exec.Command("apt-cache", "pkgnames").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	out, err := exec.CommandContext(ctx, "apt-cache", "pkgnames").Output()
 	if err != nil {
 		return
 	}

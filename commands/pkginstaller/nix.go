@@ -45,7 +45,7 @@ func (c *NixCache) refreshInstalled() {
 	var targetPath string
 	var stat os.FileInfo
 	for _, p := range manifestPaths {
-		if s, err := os.Stat(p); err == nil {
+		if s, sErr := os.Stat(p); sErr == nil {
 			targetPath = p
 			stat = s
 			break

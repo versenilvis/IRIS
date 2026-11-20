@@ -3,6 +3,7 @@ package pkginstaller
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,7 +72,10 @@ func (c *RpmCache) refreshInstalled() {
 	}
 	c.mu.RUnlock()
 
-	out, err := exec.Command("rpm", "-qa", "--qf", "%{NAME}\n").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	out, err := exec.CommandContext(ctx, "rpm", "-qa", "--qf", "%{NAME}\n").Output()
 	if err != nil {
 		return
 	}
@@ -168,7 +172,10 @@ func (c *RpmCache) triggerBackgroundRepoRefresh() {
 		pmCmd = "yum"
 	}
 
-	out, err := exec.Command(pmCmd, "repoquery", "-q", "--qf", "%{name}").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	out, err := exec.CommandContext(ctx, pmCmd, "repoquery", "-q", "--qf", "%{name}").Output()
 	if err != nil {
 		return
 	}
