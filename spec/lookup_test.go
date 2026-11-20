@@ -589,3 +589,45 @@ func TestLookup_NonFileCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestLookup_PipeAndChain(t *testing.T) {
+	Registry = make(map[string]*Spec)
+	Register(&Spec{
+		Name: "git",
+		Subcommands: []Subcommand{
+			{Name: "commit"},
+			{Name: "checkout"},
+		},
+	})
+	Register(&Spec{
+		Name:    "grep",
+		Options: []Option{{Name: "--color"}, {Name: "-i"}},
+	})
+
+	tests := []struct {
+		input       string
+		mustContain string
+	}{
+		{"cat file | grep ", "--color"},
+		{"echo hi && git ", "git commit"},
+		{"kill -9 $(", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			results := Lookup(tt.input)
+			_ = results
+			if tt.mustContain != "" {
+				found := false
+				for _, r := range results {
+					if strings.Contains(r.Cmd, tt.mustContain) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Errorf("Lookup(%q) missing %q; got: %v", tt.input, tt.mustContain, results)
+				}
+			}
+		})
+	}
+}

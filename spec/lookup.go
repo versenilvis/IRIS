@@ -71,8 +71,8 @@ var nonFileCommands = map[string]bool{
 
 func findOption(name string, opts []Option) *Option {
 	optName := name
-	if idx := strings.IndexByte(name, '='); idx != -1 {
-		optName = name[:idx]
+	if before, _, ok := strings.Cut(name, "="); ok {
+		optName = before
 	}
 	for i := range opts {
 		if opts[i].Name == optName {
@@ -121,6 +121,14 @@ func Lookup(input string) []Suggestion {
 
 	if input == "" {
 		return topLevelSuggestions("", aliases, abbrs)
+	}
+
+	if ctx := extractActiveContext(input); ctx.kind != segRoot {
+		inner := Lookup(ctx.segment)
+		for i := range inner {
+			inner[i].Cmd = ctx.outerPrefix + inner[i].Cmd
+		}
+		return inner
 	}
 
 	parsedTokens := TokenizeWithSpans(input)
@@ -525,8 +533,8 @@ func Lookup(input string) []Suggestion {
 	for _, t := range tokens {
 		if strings.HasPrefix(t, "-") {
 			optName := t
-			if idx := strings.IndexByte(t, '='); idx != -1 {
-				optName = t[:idx]
+			if before, _, ok := strings.Cut(t, "="); ok {
+				optName = before
 			}
 			usedOpts[optName] = true
 		}
