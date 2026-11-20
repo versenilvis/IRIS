@@ -236,6 +236,10 @@ func init() {
 		Options: []spec.Option{
 			{Name: "--version", Description: "print version"},
 			{Name: "--help", Description: "show help"},
+			{Name: "-C", Description: "run as if git was started in directory", TakesArg: true, Generator: spec.FileGenerator("/")},
+			{Name: "-c", Description: "pass configuration parameter to command", TakesArg: true},
+			{Name: "--git-dir", Description: "set path to repository", TakesArg: true, Generator: spec.FileGenerator("/")},
+			{Name: "--work-tree", Description: "set path to working tree", TakesArg: true, Generator: spec.FileGenerator("/")},
 		},
 		Subcommands: []spec.Subcommand{
 			{
@@ -243,15 +247,15 @@ func init() {
 				Description: "create empty repo",
 				Options: []spec.Option{
 					{Name: "--bare", Description: "create bare repo"},
-					{Name: "-b", Description: "initial branch name"},
+					{Name: "-b", Description: "initial branch name", TakesArg: true},
 				},
 			},
 			{
 				Name:        "clone",
 				Description: "clone a repository",
 				Options: []spec.Option{
-					{Name: "--depth", Description: "shallow clone depth"},
-					{Name: "--branch", Description: "specific branch"},
+					{Name: "--depth", Description: "shallow clone depth", TakesArg: true},
+					{Name: "--branch", Description: "specific branch", TakesArg: true},
 					{Name: "--bare", Description: "clone as bare"},
 				},
 			},
@@ -277,10 +281,12 @@ func init() {
 				Name:        "commit",
 				Description: "record changes",
 				Options: []spec.Option{
-					{Name: "-m", Description: "commit message"},
+					{Name: "-m", Description: "commit message", TakesArg: true},
 					{Name: "-a", Description: "auto stage tracked"},
 					{Name: "--amend", Description: "amend last commit"},
 					{Name: "--no-edit", Description: "keep message"},
+					{Name: "-F", Description: "read message from file", TakesArg: true, Generator: spec.FileGenerator()},
+					{Name: "--author", Description: "override author", TakesArg: true},
 				},
 			},
 			{
@@ -288,7 +294,7 @@ func init() {
 				Description: "update remote refs",
 				Generator:   GitPushPullGenerator,
 				Options: []spec.Option{
-					{Name: "-u", Description: "set upstream"},
+					{Name: "-u", Description: "set upstream", TakesArg: true},
 					{Name: "--force", Description: "force push"},
 					{Name: "--tags", Description: "push tags"},
 				},
@@ -324,7 +330,8 @@ func init() {
 					return append(branches, files...)
 				},
 				Options: []spec.Option{
-					{Name: "-b", Description: "create new branch"},
+					{Name: "-b", Description: "create new branch", TakesArg: true},
+					{Name: "-B", Description: "create and reset branch", TakesArg: true},
 				},
 			},
 			{
@@ -332,7 +339,7 @@ func init() {
 				Description: "switch branches",
 				Generator:   GitBranchGenerator,
 				Options: []spec.Option{
-					{Name: "-c", Description: "create and switch"},
+					{Name: "-c", Description: "create and switch", TakesArg: true},
 				},
 			},
 			{
@@ -340,10 +347,10 @@ func init() {
 				Description: "manage branches",
 				Generator:   GitBranchGenerator,
 				Options: []spec.Option{
-					{Name: "-d", Description: "delete branch"},
-					{Name: "-D", Description: "force delete"},
+					{Name: "-d", Description: "delete branch", TakesArg: true},
+					{Name: "-D", Description: "force delete", TakesArg: true},
 					{Name: "-a", Description: "list all"},
-					{Name: "-m", Description: "rename branch"},
+					{Name: "-m", Description: "rename branch", TakesArg: true},
 				},
 			},
 			{

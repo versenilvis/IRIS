@@ -100,11 +100,11 @@ func init() {
 				Description: "build image",
 				Generator:   spec.FileGenerator(".dockerfile", ".Dockerfile"),
 				Options: []spec.Option{
-					{Name: "-t", Description: "tag name"},
-					{Name: "-f", Description: "dockerfile path"},
+					{Name: "-t", Description: "tag name", TakesArg: true},
+					{Name: "-f", Description: "dockerfile path", TakesArg: true, Generator: spec.FileGenerator(".dockerfile", ".Dockerfile", "Dockerfile")},
 					{Name: "--no-cache", Description: "no build cache"},
-					{Name: "--platform", Description: "target platform"},
-					{Name: "--build-arg", Description: "build argument"},
+					{Name: "--platform", Description: "target platform", TakesArg: true},
+					{Name: "--build-arg", Description: "build argument", TakesArg: true},
 				},
 			},
 			{
@@ -113,14 +113,14 @@ func init() {
 				Generator:   dockerImageGenerator,
 				Options: []spec.Option{
 					{Name: "-d", Description: "detached mode"},
-					{Name: "-p", Description: "port mapping"},
-					{Name: "-v", Description: "volume mount"},
+					{Name: "-p", Description: "port mapping", TakesArg: true},
+					{Name: "-v", Description: "volume mount", TakesArg: true},
 					{Name: "--rm", Description: "auto remove"},
-					{Name: "--name", Description: "container name"},
+					{Name: "--name", Description: "container name", TakesArg: true},
 					{Name: "-it", Description: "interactive tty"},
-					{Name: "-e", Description: "set env variable"},
-					{Name: "--network", Description: "network mode"},
-					{Name: "--restart", Description: "restart policy"},
+					{Name: "-e", Description: "set env variable", TakesArg: true},
+					{Name: "--network", Description: "network mode", TakesArg: true},
+					{Name: "--restart", Description: "restart policy", TakesArg: true, Choices: []string{"no", "always", "on-failure", "unless-stopped"}},
 				},
 			},
 			{
@@ -138,8 +138,8 @@ func init() {
 				Generator:   dockerRunningContainerGenerator,
 				Options: []spec.Option{
 					{Name: "-it", Description: "interactive tty"},
-					{Name: "-e", Description: "set env variable"},
-					{Name: "-u", Description: "run as user"},
+					{Name: "-e", Description: "set env variable", TakesArg: true},
+					{Name: "-u", Description: "run as user", TakesArg: true},
 				},
 			},
 			{
