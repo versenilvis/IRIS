@@ -92,20 +92,29 @@ func TestIntegration_SubshellLsofFlow(t *testing.T) {
 
 	t.Run("step 5: lsof -i:", func(t *testing.T) {
 		res := root.MergeResults("lsof -i:", "spec")
-		t.Logf("res count: %d", len(res))
+		if len(res) == 0 {
+			t.Fatalf("expected real listening ports for lsof -i:")
+		}
 		for i := 0; i < len(res) && i < 5; i++ {
 			t.Logf("res[%d]: Cmd=%q Priority=%d Desc=%q", i, res[i].Cmd, res[i].Priority, res[i].Desc)
 		}
 	})
 
-	t.Run("step 6: kill -9 $(lsof -t -i:8", func(t *testing.T) {
-		res := root.MergeResults("kill -9 $(lsof -t -i:8", "spec")
-		t.Logf("res count: %d", len(res))
-		for i := 0; i < len(res) && i < 5; i++ {
-			t.Logf("res[%d]: Cmd=%q Priority=%d Desc=%q", i, res[i].Cmd, res[i].Priority, res[i].Desc)
+	t.Run("step 6: filter live port with prefix", func(t *testing.T) {
+		ports := root.MergeResults("lsof -i:", "spec")
+		if len(ports) == 0 {
+			t.Skip("no live listening ports to test filter")
 		}
+		targetCmd := ports[0].Cmd
+		idx := strings.Index(targetCmd, "-i:")
+		if idx == -1 {
+			t.Skip("unexpected format")
+		}
+		portPart := targetCmd[idx+3:]
+		prefixQuery := "kill -9 $(lsof -t -i:" + portPart[:1]
+		res := root.MergeResults(prefixQuery, "spec")
 		if len(res) == 0 {
-			t.Fatalf("expected results for kill -9 $(lsof -t -i:8")
+			t.Fatalf("expected results filtering by live port prefix %q", prefixQuery)
 		}
 	})
 }

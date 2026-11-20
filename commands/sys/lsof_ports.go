@@ -100,9 +100,8 @@ func parseLsofOutput(out []byte) []spec.Suggestion {
 	return results
 }
 
-func staticPortTemplates() []spec.Suggestion {
+func protocolOptions() []spec.Suggestion {
 	return []spec.Suggestion{
-		{Cmd: ":PORT", Desc: "port number", Priority: 90},
 		{Cmd: "TCP:", Desc: "TCP protocol", Priority: 85},
 		{Cmd: "UDP:", Desc: "UDP protocol", Priority: 85},
 		{Cmd: "4", Desc: "IPv4 only", Priority: 80},
@@ -124,7 +123,7 @@ func fetchListeningPorts() []spec.Suggestion {
 
 	var ports []spec.Suggestion
 
-	// fallback chain: ss -> lsof -> static template
+	// fallback chain: ss -> lsof
 	if ssPath, err := exec.LookPath("ss"); err == nil && ssPath != "" {
 		cmd := exec.CommandContext(ctx, ssPath, "-ltnpH")
 		if out, err := cmd.Output(); err == nil && len(out) > 0 {
@@ -141,10 +140,6 @@ func fetchListeningPorts() []spec.Suggestion {
 		}
 	}
 
-	if len(ports) == 0 {
-		ports = staticPortTemplates()
-	}
-
 	portCacheMu.Lock()
 	cachedPortList = ports
 	portCacheTime = time.Now()
@@ -153,44 +148,21 @@ func fetchListeningPorts() []spec.Suggestion {
 	return ports
 }
 
-var commonDevPorts = []spec.Suggestion{
-	{Cmd: ":8080", Desc: "dev / http-alt", Priority: 75},
-	{Cmd: ":3000", Desc: "react / next / dev", Priority: 75},
-	{Cmd: ":8000", Desc: "dev / uvicorn / http", Priority: 75},
-	{Cmd: ":5000", Desc: "flask / dev", Priority: 75},
-	{Cmd: ":5432", Desc: "postgresql", Priority: 75},
-	{Cmd: ":8443", Desc: "https-alt", Priority: 75},
-	{Cmd: ":80", Desc: "http", Priority: 75},
-	{Cmd: ":443", Desc: "https", Priority: 75},
-	{Cmd: ":6379", Desc: "redis", Priority: 75},
-	{Cmd: ":27017", Desc: "mongodb", Priority: 75},
-}
-
 func LsofPortGenerator(tokens []string, prefix string, partial string) []spec.Suggestion {
 	ports := fetchListeningPorts()
-	seen := make(map[string]bool)
 	var results []spec.Suggestion
 
 	for _, p := range ports {
-		seen[p.Cmd] = true
 		if partial == "" || spec.HasPrefix(p.Cmd, partial) || spec.HasPrefix(strings.TrimPrefix(p.Cmd, ":"), partial) || strings.Contains(p.Cmd, partial) {
 			results = append(results, p)
 		}
 	}
 
-	for _, dev := range commonDevPorts {
-		if !seen[dev.Cmd] && (partial == "" || spec.HasPrefix(dev.Cmd, partial) || spec.HasPrefix(strings.TrimPrefix(dev.Cmd, ":"), partial)) {
-			results = append(results, dev)
-		}
-	}
-
-	// also include protocol choices when partial matches
-	for _, t := range staticPortTemplates() {
-		if strings.HasPrefix(t.Cmd, ":") {
-			continue
-		}
-		if partial == "" || spec.HasPrefix(t.Cmd, partial) {
-			results = append(results, t)
+	if !strings.HasPrefix(partial, ":") {
+		for _, t := range protocolOptions() {
+			if partial == "" || spec.HasPrefix(t.Cmd, partial) {
+				results = append(results, t)
+			}
 		}
 	}
 

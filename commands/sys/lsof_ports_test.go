@@ -80,10 +80,10 @@ func TestLsofPortGenerator_Filter(t *testing.T) {
 	portCacheTime = time.Now()
 	portCacheMu.Unlock()
 
-	// partial ":80" matches :8080, :8000, :80 with live :8080 on top
+	// partial ":80" matches only live :8080
 	res := LsofPortGenerator(nil, "lsof", ":80")
-	if len(res) == 0 || res[0].Cmd != ":8080" {
-		t.Errorf("expected :8080 as top result for partial :80, got %v", res)
+	if len(res) != 1 || res[0].Cmd != ":8080" {
+		t.Errorf("expected only :8080 for partial :80, got %v", res)
 	}
 
 	// partial "3000" (without leading colon)
@@ -111,11 +111,12 @@ func TestLookup_LsofAttachedAndSubshell(t *testing.T) {
 	cachedPortList = []spec.Suggestion{
 		{Cmd: ":39891", Desc: "agy", Priority: 90},
 		{Cmd: ":46541", Desc: "antigravity-ide", Priority: 90},
+		{Cmd: ":8080", Desc: "node", Priority: 90},
 	}
 	portCacheTime = time.Now()
 	portCacheMu.Unlock()
 
-	t.Run("lsof -i: suggests attached ports and common dev ports", func(t *testing.T) {
+	t.Run("lsof -i: suggests attached live listening ports", func(t *testing.T) {
 		res := spec.Lookup("lsof -i:")
 		if len(res) == 0 {
 			t.Fatalf("expected port suggestions for lsof -i:")
@@ -132,20 +133,17 @@ func TestLookup_LsofAttachedAndSubshell(t *testing.T) {
 		}
 	})
 
-	t.Run("kill -9 $(lsof -t -i:8 suggests common dev port :8080", func(t *testing.T) {
+	t.Run("kill -9 $(lsof -t -i:8 suggests live listening port :8080", func(t *testing.T) {
 		res := spec.Lookup("kill -9 $(lsof -t -i:8")
-		if len(res) == 0 {
-			t.Fatalf("expected suggestions for kill -9 $(lsof -t -i:8")
+		if len(res) != 1 || !strings.Contains(res[0].Cmd, "-i:8080") {
+			t.Fatalf("expected exactly live port :8080 for partial :8, got: %v", res)
 		}
-		found8080 := false
-		for _, r := range res {
-			if strings.Contains(r.Cmd, "-i:8080") {
-				found8080 = true
-				break
-			}
-		}
-		if !found8080 {
-			t.Errorf("expected :8080 in suggestions for partial :8, got: %v", res)
+	})
+
+	t.Run("non-existent port returns no fake suggestions", func(t *testing.T) {
+		res := spec.Lookup("kill -9 $(lsof -t -i:9999")
+		if len(res) > 0 {
+			t.Errorf("expected 0 suggestions for non-existent port 9999, got: %v", res)
 		}
 	})
 
