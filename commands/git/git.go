@@ -391,6 +391,8 @@ func init() {
 				Options: []spec.Option{
 					{Name: "--staged", Description: "staged changes"},
 					{Name: "--stat", Description: "diffstat only"},
+					{Name: "--name-only", Description: "filenames only", MachineOutput: true},
+					{Name: "--name-status", Description: "filenames and status", MachineOutput: true},
 					{Name: "--", Description: "separate paths"},
 				},
 			},

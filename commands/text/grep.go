@@ -34,6 +34,7 @@ func init() {
 			{Name: "--exclude-dir", Description: "exclude directory"},
 			{Name: "-H", Description: "always print filename"},
 			{Name: "-h", Description: "never print filename"},
+			{Name: "--color", Description: "colorize output", OptionalArg: true, Choices: []string{"auto", "always", "never"}},
 		},
 	})
 

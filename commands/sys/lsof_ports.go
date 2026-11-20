@@ -100,12 +100,33 @@ func parseLsofOutput(out []byte) []spec.Suggestion {
 	return results
 }
 
+var commonDevPorts = []struct {
+	port string
+	desc string
+}{
+	{"8080", "http dev"},
+	{"3000", "node / web dev"},
+	{"8000", "http dev"},
+	{"5173", "vite dev"},
+	{"5000", "flask / dev"},
+	{"8081", "dev server"},
+	{"4200", "angular dev"},
+	{"8888", "jupyter / dev"},
+	{"9000", "dev / service"},
+	{"5432", "postgresql"},
+	{"3306", "mysql"},
+	{"6379", "redis"},
+	{"27017", "mongodb"},
+	{"80", "http"},
+	{"443", "https"},
+}
+
 func protocolOptions() []spec.Suggestion {
 	return []spec.Suggestion{
-		{Cmd: "TCP:", Desc: "TCP protocol", Priority: 85},
-		{Cmd: "UDP:", Desc: "UDP protocol", Priority: 85},
-		{Cmd: "4", Desc: "IPv4 only", Priority: 80},
-		{Cmd: "6", Desc: "IPv6 only", Priority: 80},
+		{Cmd: "TCP:", Desc: "TCP protocol", Priority: 80},
+		{Cmd: "UDP:", Desc: "UDP protocol", Priority: 80},
+		{Cmd: "4", Desc: "IPv4 only", Priority: 75},
+		{Cmd: "6", Desc: "IPv6 only", Priority: 75},
 	}
 }
 
@@ -123,7 +144,6 @@ func fetchListeningPorts() []spec.Suggestion {
 
 	var ports []spec.Suggestion
 
-	// fallback chain: ss -> lsof
 	if ssPath, err := exec.LookPath("ss"); err == nil && ssPath != "" {
 		cmd := exec.CommandContext(ctx, ssPath, "-ltnpH")
 		if out, err := cmd.Output(); err == nil && len(out) > 0 {
@@ -149,12 +169,28 @@ func fetchListeningPorts() []spec.Suggestion {
 }
 
 func LsofPortGenerator(tokens []string, prefix string, partial string) []spec.Suggestion {
-	ports := fetchListeningPorts()
+	livePorts := fetchListeningPorts()
 	var results []spec.Suggestion
+	seen := make(map[string]bool)
 
-	for _, p := range ports {
+	for _, p := range livePorts {
+		seen[p.Cmd] = true
 		if partial == "" || spec.HasPrefix(p.Cmd, partial) || spec.HasPrefix(strings.TrimPrefix(p.Cmd, ":"), partial) || strings.Contains(p.Cmd, partial) {
+			p.Priority = 95
 			results = append(results, p)
+		}
+	}
+
+	for _, cp := range commonDevPorts {
+		cmd := ":" + cp.port
+		if !seen[cmd] {
+			if partial == "" || spec.HasPrefix(cmd, partial) || spec.HasPrefix(cp.port, partial) || strings.Contains(cmd, partial) {
+				results = append(results, spec.Suggestion{
+					Cmd:      cmd,
+					Desc:     cp.desc,
+					Priority: 85,
+				})
+			}
 		}
 	}
 

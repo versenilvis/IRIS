@@ -80,16 +80,16 @@ func TestLsofPortGenerator_Filter(t *testing.T) {
 	portCacheTime = time.Now()
 	portCacheMu.Unlock()
 
-	// partial ":80" matches only live :8080
+	// partial ":80" matches live :8080 as top suggestion
 	res := LsofPortGenerator(nil, "lsof", ":80")
-	if len(res) != 1 || res[0].Cmd != ":8080" {
-		t.Errorf("expected only :8080 for partial :80, got %v", res)
+	if len(res) == 0 || res[0].Cmd != ":8080" || res[0].Desc != "node" {
+		t.Errorf("expected :8080 node at top for partial :80, got %v", res)
 	}
 
 	// partial "3000" (without leading colon)
 	res3 := LsofPortGenerator(nil, "lsof", "3000")
-	if len(res3) != 1 || res3[0].Cmd != ":3000" {
-		t.Errorf("expected :3000 for partial 3000, got %v", res3)
+	if len(res3) == 0 || res3[0].Cmd != ":3000" || res3[0].Desc != "next-server" {
+		t.Errorf("expected :3000 next-server for partial 3000, got %v", res3)
 	}
 
 	// partial "TCP:"
@@ -135,8 +135,8 @@ func TestLookup_LsofAttachedAndSubshell(t *testing.T) {
 
 	t.Run("kill -9 $(lsof -t -i:8 suggests live listening port :8080", func(t *testing.T) {
 		res := spec.Lookup("kill -9 $(lsof -t -i:8")
-		if len(res) != 1 || !strings.Contains(res[0].Cmd, "-i:8080") {
-			t.Fatalf("expected exactly live port :8080 for partial :8, got: %v", res)
+		if len(res) == 0 || !strings.Contains(res[0].Cmd, "-i:8080") || res[0].Desc != "node" {
+			t.Fatalf("expected live port :8080 node at top for partial :8, got: %v", res)
 		}
 	})
 

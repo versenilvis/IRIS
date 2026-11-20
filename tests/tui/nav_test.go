@@ -346,4 +346,91 @@ func TestNavDownAndTabSpecMode(t *testing.T) {
 	}
 }
 
+func TestSubshellParenPreservationAndTab(t *testing.T) {
+	home := t.TempDir()
+	for _, sub := range []string{".config/iris", ".local/share/iris"} {
+		if err := os.MkdirAll(filepath.Join(home, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	term := startIn(t, home,
+		"IRIS_CORE_MODE=spec",
+		"IRIS_UI_MAX_HEIGHT=5",
+	)
+	defer func() { _ = term.Close() }()
+
+	if err := term.Type("kill -9 $(lsof -t )"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitStable(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	// step back inside parenthesis
+	if err := term.SendKeys("\x1b[D"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitForText("Accept", 10*time.Second); err != nil {
+		t.Fatalf("menu never appeared: %v\n%s", err, screen(term))
+	}
+
+	scr := screen(term)
+	// menu items should preserve tail parenthesis
+	if !strings.Contains(scr, ")") {
+		t.Fatalf("expected menu to preserve tail ')' in: %s", scr)
+	}
+
+	// tab should accept and keep cursor inside the parenthesis
+	if err := term.SendKeys("\t"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitStable(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	scr2 := screen(term)
+	if !strings.Contains(scr2, "kill -9 $(lsof -t") || !strings.Contains(scr2, ")") {
+		t.Fatalf("expected prompt to retain tail ')' after tab, got:\n%s", scr2)
+	}
+}
+
+func TestSubshellInDoubleQuotesTail(t *testing.T) {
+	home := t.TempDir()
+	for _, sub := range []string{".config/iris", ".local/share/iris"} {
+		if err := os.MkdirAll(filepath.Join(home, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	term := startIn(t, home,
+		"IRIS_CORE_MODE=spec",
+		"IRIS_UI_MAX_HEIGHT=5",
+	)
+	defer func() { _ = term.Close() }()
+
+	if err := term.Type("echo \"$(ls -)\""); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitStable(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	// step back 2 characters inside )"
+	if err := term.SendKeys("\x1b[D\x1b[D"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitForText("Accept", 10*time.Second); err != nil {
+		t.Fatalf("menu never appeared: %v\n%s", err, screen(term))
+	}
+
+	scr := screen(term)
+	// -1 should be boosted to top #1 in subshell, tail )" preserved
+	if !strings.Contains(scr, "-1") {
+		t.Fatalf("expected -1 to be suggested for echo \"$(ls -, got:\n%s", scr)
+	}
+	if !strings.Contains(scr, ")\"") {
+		t.Fatalf("expected tail ')\"' preserved in menu, got:\n%s", scr)
+	}
+}
+
+
 

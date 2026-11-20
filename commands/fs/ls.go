@@ -18,7 +18,7 @@ func init() {
 			{Name: "-t", Description: "sort by time"},
 			{Name: "-S", Description: "sort by size"},
 			{Name: "-1", Description: "one per line", MachineOutput: true},
-			{Name: "--color", Description: "colorize output"},
+			{Name: "--color", Description: "colorize output", OptionalArg: true, Choices: []string{"auto", "always", "never"}},
 			{Name: "-d", Description: "list directories only"},
 			{Name: "-i", Description: "show inode numbers"},
 			{Name: "-s", Description: "show block size"},

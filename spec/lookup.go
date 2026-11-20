@@ -70,12 +70,8 @@ var nonFileCommands = map[string]bool{
 }
 
 func findOption(name string, opts []Option) *Option {
-	optName := name
-	if before, _, ok := strings.Cut(name, "="); ok {
-		optName = before
-	}
 	for i := range opts {
-		if opts[i].Name == optName {
+		if opts[i].Name == name {
 			return &opts[i]
 		}
 	}
@@ -83,6 +79,11 @@ func findOption(name string, opts []Option) *Option {
 }
 
 func findOptionOrAttached(name string, opts []Option) (*Option, string, bool) {
+	if before, val, ok := strings.Cut(name, "="); ok {
+		if opt := findOption(before, opts); opt != nil {
+			return opt, val, true
+		}
+	}
 	if opt := findOption(name, opts); opt != nil {
 		return opt, "", false
 	}
@@ -436,11 +437,15 @@ func lookupInternal(input string, inSubshell bool) []Suggestion {
 		attachedOpt, attachedVal, isAttached = findOptionOrAttached(partial, spec.Options)
 	}
 	if isAttached && attachedOpt != nil {
+		sep := ""
+		if strings.Contains(partial, "=") {
+			sep = "="
+		}
 		if attachedOpt.Generator != nil {
 			genResults := attachedOpt.Generator(tokens, prefix, attachedVal)
 			for _, g := range genResults {
 				results = append(results, Suggestion{
-					Cmd:      linePrefix + " " + attachedOpt.Name + g.Cmd,
+					Cmd:      linePrefix + " " + attachedOpt.Name + sep + g.Cmd,
 					Desc:     g.Desc,
 					Icon:     rootCmdName,
 					Priority: g.Priority,
@@ -452,7 +457,7 @@ func lookupInternal(input string, inSubshell bool) []Suggestion {
 			for _, choice := range attachedOpt.Choices {
 				if attachedVal == "" || HasPrefix(choice, attachedVal) {
 					results = append(results, Suggestion{
-						Cmd:      linePrefix + " " + attachedOpt.Name + choice,
+						Cmd:      linePrefix + " " + attachedOpt.Name + sep + choice,
 						Desc:     attachedOpt.Description,
 						Icon:     rootCmdName,
 						Priority: 90,
