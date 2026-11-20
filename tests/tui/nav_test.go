@@ -284,4 +284,66 @@ func TestFishNavigationWithKittyKeys(t *testing.T) {
 	}
 }
 
+func TestNavDownAndTabSpecMode(t *testing.T) {
+	home := t.TempDir()
+	for _, sub := range []string{".config/iris", ".local/share/iris"} {
+		if err := os.MkdirAll(filepath.Join(home, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	term := startIn(t, home,
+		"IRIS_CORE_MODE=spec",
+		"IRIS_UI_MAX_HEIGHT=5",
+	)
+	defer func() { _ = term.Close() }()
+
+	if err := term.Type("lsof "); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitForText("Accept", 10*time.Second); err != nil {
+		t.Fatalf("menu never appeared: %v\n%s", err, screen(term))
+	}
+
+	// navigate down to item 2
+	if err := term.SendKeys(tuitest.Down); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitStable(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	// press Tab to select
+	if err := term.SendKeys("\t"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitStable(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	scr := screen(term)
+	if !strings.Contains(scr, "lsof -t") {
+		t.Fatalf("expected line to contain 'lsof -t', got:\n%s", scr)
+	}
+	// menu must reset and suggest new options for 'lsof -t ', not stay stuck at 2/31 of 'lsof '
+	if strings.Contains(scr, "2/31") {
+		t.Fatalf("menu stayed stuck on old 2/31 selection after Tab:\n%s", scr)
+	}
+	if !strings.Contains(scr, "1/30") {
+		t.Fatalf("expected reset menu 1/30 for 'lsof -t ', got:\n%s", scr)
+	}
+
+	// press Tab again to select next option without getting stuck
+	if err := term.SendKeys("\t"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitStable(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	scr2 := screen(term)
+	if !strings.Contains(scr2, "lsof -t -i") {
+		t.Fatalf("expected line to advance to 'lsof -t -i', got:\n%s", scr2)
+	}
+}
+
 

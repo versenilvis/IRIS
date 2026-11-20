@@ -1306,7 +1306,11 @@ func runWrapper() {
 
 							overlay.ClearGhostTextState()
 							userNavigated.Store(false)
-							writeStdout([]byte(overlay.Render()))
+							overlay.SetUserNavigated(false)
+							writeStdout([]byte(overlay.Clear()))
+							if renderer, ok := renderOverlayFn.Load().(func()); ok {
+								renderer()
+							}
 						}
 					}
 					// always consume the full binding atomically, even when the overlay is hidden
