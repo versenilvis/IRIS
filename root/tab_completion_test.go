@@ -93,3 +93,15 @@ func TestApplyTabCompletion_NoSpaceAndTails(t *testing.T) {
 		})
 	}
 }
+
+func TestSanitizePTYText(t *testing.T) {
+	got := sanitizePTYText("echo hello\r\n\x1b[31mpwn\x00\x7f")
+	if got != "echo hello[31mpwn" {
+		t.Errorf("sanitizePTYText = %q, want %q", got, "echo hello[31mpwn")
+	}
+
+	gotBuf, _, _ := applyTabCompletion("echo ", 0, spec.Suggestion{Cmd: "echo safe\rrm -rf ~"}, "spec")
+	if gotBuf != "echo saferm -rf ~ " {
+		t.Errorf("applyTabCompletion must strip CR/LF controls, got %q", gotBuf)
+	}
+}

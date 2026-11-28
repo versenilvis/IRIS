@@ -509,5 +509,53 @@ func TestEnvVarTabTailQuoteAndBrace(t *testing.T) {
 	}
 }
 
+func TestMultilineCurlSessionVarInRealShell(t *testing.T) {
+	home := t.TempDir()
+	for _, sub := range []string{".config/iris", ".local/share/iris"} {
+		if err := os.MkdirAll(filepath.Join(home, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	term := startIn(t, home,
+		"IRIS_CORE_MODE=spec",
+		"IRIS_UI_MAX_HEIGHT=5",
+	)
+	defer func() { _ = term.Close() }()
+
+	// mimic the 3-line assignment from user's screenshot (using echo subshell so no server needed)
+	if err := term.Type("IRIS_SCREENSHOT_TOK=$(echo \\\r"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitStable(300 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.Type("-n \\\r"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitStable(300 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.Type(`'{"email":"alice"}' | cat)` + "\r"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitStable(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := term.Type(`echo "TOKEN: $IRIS_SCREEN"`); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitStable(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.SendKeys("\x1b[D"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitForText("$IRIS_SCREENSHOT_TOK", 10*time.Second); err != nil {
+		t.Fatalf("multiline session var never appeared: %v\n%s", err, screen(term))
+	}
+}
+
 
 

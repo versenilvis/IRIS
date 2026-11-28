@@ -798,7 +798,8 @@ func TestLookup_SubshellMachineOutputBoost(t *testing.T) {
 
 func TestLookup_InlineEnvVarExpansion(t *testing.T) {
 	ResetRegistry()
-	ResetLiveEnv()
+	ResetSessionEnv()
+	t.Cleanup(ResetSessionEnv)
 	t.Setenv("IRIS_TEST_TOKEN", "supersecret")
 	t.Setenv("iris_lower_var", "lowerval")
 
@@ -872,7 +873,7 @@ func TestLookup_InlineEnvVarExpansion(t *testing.T) {
 		}
 	})
 
-	t.Run("live env IPC payload and path expansion", func(t *testing.T) {
+	t.Run("path-like env var expansion and silent non-path", func(t *testing.T) {
 		tmp := t.TempDir()
 		subDir := filepath.Join(tmp, "Documents")
 		if err := os.MkdirAll(subDir, 0o755); err != nil {
@@ -883,15 +884,8 @@ func TestLookup_InlineEnvVarExpansion(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// simulate IRIS_ENV: MY_HOME=/tmp/... and unexported SHELL_ONLY_VAR (name-only)
-		ParseLiveEnvPayload("SHELL_ONLY_VAR\nMY_HOME=" + tmp + "\n")
-		t.Cleanup(ResetLiveEnv)
-
-		// unexported shell var name is suggested
-		resVar := Lookup(`echo "Token: $SHELL_ONLY_V`)
-		if len(resVar) == 0 || resVar[0].Cmd != `echo "Token: $SHELL_ONLY_VAR` {
-			t.Errorf("expected unexported var completion, got: %+v", resVar)
-		}
+		t.Setenv("MY_HOME", tmp)
+		AddSessionVar("SHELL_ONLY_VAR")
 
 		// non-path var with slash fails silently without literal directory fallback
 		if resSilent := Lookup(`ls $SHELL_ONLY_VAR/`); len(resSilent) != 0 {
@@ -914,6 +908,179 @@ func TestLookup_InlineEnvVarExpansion(t *testing.T) {
 		resBracedPath := Lookup(`ls ${MY_HOME}/Doc`)
 		if len(resBracedPath) != 1 || resBracedPath[0].Cmd != `ls ${MY_HOME}/Documents/` {
 			t.Errorf("expected ${MY_HOME}/Documents/, got: %+v", resBracedPath)
+		}
+	})
+}
+
+func TestSessionVarsAndSecurity(t *testing.T) {
+	ResetRegistry()
+	ResetSessionEnv()
+	t.Cleanup(ResetSessionEnv)
+
+	t.Run("TOKEN=abc then echo $TO puts TOKEN #1", func(t *testing.T) {
+		ResetSessionEnv()
+		t.Setenv("TERM", "xterm-256color")
+		t.Setenv("TMUX", "/tmp/tmux")
+		t.Setenv("TMUX_FZF_LAUNCH_KEY", "F")
+		t.Setenv("TMUX_FZF_PREVIEW", "1")
+
+		ApplySessionEnvFromCommand("TOKEN=abc")
+		res := Lookup(`echo "TOKEN: $TO`)
+		if len(res) == 0 || res[0].Cmd != `echo "TOKEN: $TOKEN` {
+			t.Fatalf("expected TOKEN #1, got: %+v", res)
+		}
+	})
+
+	t.Run("3-line curl+jq command from screenshot extracts TOKEN and ignores JSON", func(t *testing.T) {
+		ResetSessionEnv()
+		line1 := `TOKEN=$(curl -s -X POST http://localhost:8080/v1/auth/login \`
+		line2 := `-H "Content-Type: application/json" \`
+		line3 := `-d '{"email":"alice_lab@test.com","password":"Password123!"}' | jq -r '.data.access_token')`
+
+		if !NeedsLineContinuation(line1) {
+			t.Fatalf("line1 should need continuation")
+		}
+		if !NeedsLineContinuation(line1 + "\n" + line2) {
+			t.Fatalf("line1+line2 should need continuation")
+		}
+		fullCmd := line1 + "\n" + line2 + "\n" + line3
+		if NeedsLineContinuation(fullCmd) {
+			t.Fatalf("full 3-line command should be complete")
+		}
+
+		ApplySessionEnvFromCommand(fullCmd)
+		res := Lookup(`echo "TOKEN: $TO`)
+		if len(res) == 0 || res[0].Cmd != `echo "TOKEN: $TOKEN` {
+			t.Fatalf("expected TOKEN from 3-line command, got: %+v", res)
+		}
+		if resEmail := Lookup(`echo $em`); len(resEmail) > 0 {
+			for _, r := range resEmail {
+				if r.Cmd == "echo $email" {
+					t.Errorf("JSON field email must not be treated as var")
+				}
+			}
+		}
+	})
+
+	t.Run("FOO=bar echo does not leak env prefix", func(t *testing.T) {
+		ResetSessionEnv()
+		ApplySessionEnvFromCommand("FOO=bar echo hi")
+		for _, r := range Lookup("echo $FO") {
+			if r.Cmd == "echo $FOO" {
+				t.Errorf("env prefix FOO=bar echo must not persist FOO")
+			}
+		}
+	})
+
+	t.Run("subshell (FOO=1) and pipeline echo x | read FOO do not leak", func(t *testing.T) {
+		ResetSessionEnv()
+		ApplySessionEnvFromCommand("(FOO=1)")
+		ApplySessionEnvFromCommand("echo x | read FOO")
+		ApplySessionEnvFromCommand(`curl -d "FOO=1"`)
+		ApplySessionEnvFromCommand(`set -euo pipefail`)
+		for _, r := range Lookup("echo $FO") {
+			if r.Cmd == "echo $FOO" {
+				t.Errorf("subshell/pipeline/quote must not add FOO")
+			}
+		}
+		for _, r := range Lookup("echo $pipe") {
+			if r.Cmd == "echo $pipefail" {
+				t.Errorf("POSIX set -euo pipefail must not add pipefail")
+			}
+		}
+	})
+
+	t.Run("declaration builtins and unset work accurately", func(t *testing.T) {
+		ResetSessionEnv()
+		ApplySessionEnvFromCommand("export EXP_VAR=1 && declare -x DEC_VAR=2; read RD_VAR; for LOOP_VAR in a b; do echo $LOOP_VAR; done")
+		for _, want := range []string{"EXP_VAR", "DEC_VAR", "RD_VAR", "LOOP_VAR"} {
+			res := Lookup("echo $" + want[:3])
+			found := false
+			for _, r := range res {
+				if r.Cmd == "echo $"+want {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("missing expected session var %s in %+v", want, res)
+			}
+		}
+
+		ApplySessionEnvFromCommand("unset EXP_VAR")
+		for _, r := range Lookup("echo $EXP_V") {
+			if r.Cmd == "echo $EXP_VAR" {
+				t.Errorf("unset EXP_VAR should remove EXP_VAR from sessionVars")
+			}
+		}
+	})
+
+	t.Run("same-line assignment vs env prefix", func(t *testing.T) {
+		ResetSessionEnv()
+		resChain := Lookup("SAME_TOK=abc && echo $SAME_T")
+		if len(resChain) == 0 || resChain[0].Cmd != "SAME_TOK=abc && echo $SAME_TOK" {
+			t.Errorf("expected same-line chained assignment SAME_TOK, got: %+v", resChain)
+		}
+
+		resPrefix := Lookup("PRE_TOK=abc echo $PRE_T")
+		for _, r := range resPrefix {
+			if strings.HasSuffix(r.Cmd, "$PRE_TOK") {
+				t.Errorf("inline env prefix before echo must not suggest $PRE_TOK: %+v", resPrefix)
+			}
+		}
+	})
+
+	t.Run("reload persistence validates and preserves order", func(t *testing.T) {
+		ResetSessionEnv()
+		ApplySessionEnvFromCommand("FIRST_TOK=1; SECOND_TOK=2")
+		exported := ExportSessionVarsEnv()
+		if exported != "FIRST_TOK,SECOND_TOK" {
+			t.Fatalf("exported = %q, want FIRST_TOK,SECOND_TOK", exported)
+		}
+
+		ResetSessionEnv()
+		t.Setenv(sessionVarsEnvKey, "SECOND_TOK,1BAD,$(pwn),FIRST_TOK")
+		LoadSessionVarsFromEnv()
+		if _, exists := os.LookupEnv(sessionVarsEnvKey); exists {
+			t.Errorf("%s should be unset after load", sessionVarsEnvKey)
+		}
+		got := ExportSessionVarsEnv()
+		if got != "SECOND_TOK,FIRST_TOK" {
+			t.Errorf("reloaded = %q, want SECOND_TOK,FIRST_TOK", got)
+		}
+	})
+
+	t.Run("regex rejects invalid var names including export 1BAD=x and poisoned env", func(t *testing.T) {
+		ResetSessionEnv()
+		ApplySessionEnvFromCommand("export 1BAD=x GOOD_VAR=y")
+		if exported := ExportSessionVarsEnv(); exported != "GOOD_VAR" {
+			t.Errorf("exported = %q, want GOOD_VAR only", exported)
+		}
+		if isValidEnvIdent("$(whoami)") || isValidEnvIdent("FOO BAR") || isValidEnvIdent("1BAD") {
+			t.Errorf("isValidEnvIdent accepted unsafe name")
+		}
+	})
+
+	t.Run("ranking puts session var > history var > normal env > repeated prefix > underscore", func(t *testing.T) {
+		ResetSessionEnv()
+		t.Setenv("Z_NORM", "1")
+		t.Setenv("Z_HIST", "1")
+		t.Setenv("Z_PLUG_A", "1")
+		t.Setenv("Z_PLUG_B", "1")
+		t.Setenv("Z_PLUG_C", "1")
+		t.Setenv("_Z_PRIV", "1")
+
+		SeedHistoryVarCounts([]string{"echo $Z_HIST", "ls $Z_HIST"})
+		ApplySessionEnvFromCommand("Z_SESS=1")
+
+		res := Lookup("echo $")
+		pos := make(map[string]int)
+		for i, r := range res {
+			pos[strings.TrimPrefix(r.Cmd, "echo $")] = i
+		}
+		if pos["Z_SESS"] >= pos["Z_HIST"] || pos["Z_HIST"] >= pos["Z_NORM"] || pos["Z_NORM"] >= pos["Z_PLUG_A"] || pos["Z_PLUG_A"] >= pos["_Z_PRIV"] {
+			t.Errorf("unexpected ranking order: Z_SESS=%d Z_HIST=%d Z_NORM=%d Z_PLUG_A=%d _Z_PRIV=%d",
+				pos["Z_SESS"], pos["Z_HIST"], pos["Z_NORM"], pos["Z_PLUG_A"], pos["_Z_PRIV"])
 		}
 	})
 }

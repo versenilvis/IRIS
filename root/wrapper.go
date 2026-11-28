@@ -202,9 +202,20 @@ func echoMarker(text string) []byte {
 // coordinates between the shell process and the suggestion overlay
 func runWrapper() {
 	restoreStdoutTTY()
+	spec.LoadSessionVarsFromEnv()
+	go func() {
+		if hist, err := integration.SearchHistory("", nil); err == nil && len(hist) > 0 {
+			cmds := make([]string, len(hist))
+			for i, h := range hist {
+				cmds[i] = h.Cmd
+			}
+			spec.SeedHistoryVarCounts(cmds)
+		}
+	}()
 
 	var naiveBuffer string
 	var lastSubmittedCommand string
+	var pendingMultiline string
 	cursorOffset := 0
 	var bufferMu sync.Mutex
 	var bufferSynced atomic.Bool
@@ -372,6 +383,11 @@ func runWrapper() {
 					}
 				} else {
 					execArgs = os.Args
+				}
+				if sv := spec.ExportSessionVarsEnv(); sv != "" {
+					_ = os.Setenv("IRIS_SESSION_VARS", sv)
+				} else {
+					_ = os.Unsetenv("IRIS_SESSION_VARS")
 				}
 				_ = syscall.Exec(exe, execArgs, os.Environ())
 			}
@@ -553,8 +569,9 @@ func runWrapper() {
 			activeModeMu.RUnlock()
 			var toWrite []byte
 			if isHistMode && selectedCmd != "" {
-				naiveBuffer = selectedCmd
-				toWrite = shell.ReplaceLine([]byte(selectedCmd), cursorOffset)
+				safeSelected := sanitizePTYText(selectedCmd)
+				naiveBuffer = safeSelected
+				toWrite = shell.ReplaceLine([]byte(safeSelected), cursorOffset)
 				cursorOffset = 0
 			}
 			bufCopy := naiveBuffer
@@ -744,11 +761,6 @@ func runWrapper() {
 				continue
 			}
 
-			if payload, ok := strings.CutPrefix(query, "IRIS_ENV:"); ok {
-				spec.ParseLiveEnvPayload(payload)
-				continue
-			}
-
 			if query == "IRIS_CMD_START" {
 				isCommandActive.Store(true)
 				bufferSynced.Store(true)
@@ -776,8 +788,13 @@ func runWrapper() {
 				bufferMu.Lock()
 				cmdToRecord := lastSubmittedCommand
 				lastSubmittedCommand = ""
+				pendingMultiline = ""
 				bufferMu.Unlock()
 				if cmdToRecord != "" {
+					if exitCode != 130 {
+						spec.ApplySessionEnvFromCommand(cmdToRecord)
+					}
+					spec.RecordUsedVarsFromCommand(cmdToRecord)
 					cwd := spec.GetCWD()
 					prevSkeleton, prevCwd := getPrevRecordedInfo()
 					currSkeleton := scoring.ExtractSkeleton(cmdToRecord)
@@ -1147,8 +1164,9 @@ func runWrapper() {
 					activeModeMu.Unlock()
 					if userNavigated.Load() {
 						bufferMu.Lock()
-						naiveBuffer = overlay.GetTypedQuery()
-						replace := shell.ReplaceLine([]byte(overlay.GetTypedQuery()), cursorOffset)
+						safeQuery := sanitizePTYText(overlay.GetTypedQuery())
+						naiveBuffer = safeQuery
+						replace := shell.ReplaceLine([]byte(safeQuery), cursorOffset)
 						cursorOffset = 0
 						bufferMu.Unlock()
 						_, _ = ptmx.Write(replace)
@@ -1336,6 +1354,7 @@ func runWrapper() {
 						bufferMu.Lock()
 						offset := cursorOffset
 						bufferMu.Unlock()
+						selectedCmd = sanitizePTYText(selectedCmd)
 						// update the line first
 						_, _ = ptmx.Write(shell.ReplaceLine([]byte(selectedCmd), offset))
 						cmdToSubmit = selectedCmd
@@ -1367,17 +1386,32 @@ func runWrapper() {
 						continue
 					}
 
-					integration.RecordSessionCommand(cmdToSubmit)
 					bufferSynced.Store(true)
 					bufferMu.Lock()
-					lastSubmittedCommand = strings.TrimSpace(cmdToSubmit)
+					fullCmd := joinMultilineCommand(pendingMultiline, cmdToSubmit)
+					needsMore := spec.NeedsLineContinuation(fullCmd)
+					if needsMore {
+						pendingMultiline = fullCmd
+						lastSubmittedCommand = ""
+					} else {
+						pendingMultiline = ""
+						lastSubmittedCommand = strings.TrimSpace(fullCmd)
+					}
 					naiveBuffer = ""
 					cursorOffset = 0
 					bufferMu.Unlock()
+
+					if !needsMore {
+						integration.RecordSessionCommand(fullCmd)
+						if inBracketedPaste {
+							spec.ApplySessionEnvFromCommand(fullCmd)
+							spec.RecordUsedVarsFromCommand(fullCmd)
+						}
+						isCommandActive.Store(true)
+					}
 					activeModeMu.Lock()
 					activeMode = loadMode()
 					activeModeMu.Unlock()
-					isCommandActive.Store(true)
 					_, _ = ptmx.Write([]byte{b}) // forward enter to terminal
 					disableGhostText.Store(config.Get().UI.GhostText == config.GhostTextOff)
 					shouldOverlayDraw = false
@@ -1554,6 +1588,10 @@ func runWrapper() {
 					bufferMu.Lock()
 					naiveBuffer = ""
 					cursorOffset = 0
+					if b == 0x03 {
+						pendingMultiline = ""
+						lastSubmittedCommand = ""
+					}
 					bufferMu.Unlock()
 					activeModeMu.Lock()
 					activeMode = loadMode()

@@ -101,10 +101,11 @@ func findOptionOrAttached(name string, opts []Option) (*Option, string, bool) {
 // e.g. Lookup("git che") -> suggests "git checkout"
 // e.g. Lookup("git checkout ") -> suggests branch names via generator
 func Lookup(input string) []Suggestion {
-	return lookupInternal(input, false)
+	inlineAdded, inlineRemoved := ExtractInlineEnvEffects(input)
+	return lookupInternal(input, false, inlineAdded, inlineRemoved)
 }
 
-func lookupInternal(input string, inSubshell bool) []Suggestion {
+func lookupInternal(input string, inSubshell bool, inlineAdded []string, inlineRemoved map[string]bool) []Suggestion {
 	shellAliasesMu.RLock()
 	needsAliasScan := shell.Current != nil && !hasLiveAliases
 	needsAbbrScan := shell.Current != nil && !hasLiveAbbrs
@@ -149,7 +150,7 @@ func lookupInternal(input string, inSubshell bool) []Suggestion {
 		inSubshell = true
 	}
 	if pctx.LeadingText != "" && pctx.RestSegment != input {
-		inner := lookupInternal(pctx.RestSegment, inSubshell)
+		inner := lookupInternal(pctx.RestSegment, inSubshell, inlineAdded, inlineRemoved)
 		for i := range inner {
 			inner[i].Cmd = pctx.LeadingText + inner[i].Cmd
 			if pctx.InQuote {
@@ -160,7 +161,7 @@ func lookupInternal(input string, inSubshell bool) []Suggestion {
 	}
 	if pctx.Var.Active {
 		beforeDollar := input[:pctx.Var.DollarPos]
-		return envVarSuggestions(beforeDollar, pctx.Var, pctx.InQuote)
+		return envVarSuggestions(beforeDollar, pctx.Var, pctx.InQuote, inlineAdded, inlineRemoved)
 	}
 
 	parsedTokens := TokenizeWithSpans(input)
