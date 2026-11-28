@@ -12,11 +12,24 @@ type Token struct {
 	End   int
 }
 
+type VarContext struct {
+	Active    bool
+	Braced    bool
+	Partial   string
+	DollarPos int
+}
+
 // TokenizeWithSpans parses the input string into tokens while preserving raw quote bounds.
 // Subshells ($(), ``, <(), >()) are treated as single opaque tokens at top-level.
 func TokenizeWithSpans(s string) []Token {
+	toks, _ := TokenizeWithVarState(s, true)
+	return toks
+}
+
+// TokenizeWithVarState tokenizes s and tracks whether cursor sits inside a $VAR or ${VAR} expansion
+func TokenizeWithVarState(s string, allowBraced bool) ([]Token, VarContext) {
 	if s == "" {
-		return []Token{{Value: "", Raw: "", Start: 0, End: 0}}
+		return []Token{{Value: "", Raw: "", Start: 0, End: 0}}, VarContext{}
 	}
 
 	var tokens []Token
@@ -29,6 +42,18 @@ func TokenizeWithSpans(s string) []Token {
 	tokenStart := -1
 	hasTrailingSpace := false
 
+	var vc VarContext
+	inVar := false
+	expectVarStart := false
+	var varPartial strings.Builder
+
+	resetVar := func() {
+		inVar = false
+		expectVarStart = false
+		vc = VarContext{}
+		varPartial.Reset()
+	}
+
 	n := len(s)
 	for i := 0; i < n; {
 		c := s[i]
@@ -38,6 +63,7 @@ func TokenizeWithSpans(s string) []Token {
 				tokenStart = i
 			}
 			current.WriteByte(c)
+			resetVar()
 			escaped = false
 			i++
 			continue
@@ -47,6 +73,7 @@ func TokenizeWithSpans(s string) []Token {
 			if tokenStart == -1 {
 				tokenStart = i
 			}
+			resetVar()
 			escaped = true
 			i++
 			continue
@@ -57,6 +84,7 @@ func TokenizeWithSpans(s string) []Token {
 			if tokenStart == -1 {
 				tokenStart = i
 			}
+			resetVar()
 			inSingleQuote = !inSingleQuote
 			i++
 			continue
@@ -66,6 +94,7 @@ func TokenizeWithSpans(s string) []Token {
 			if tokenStart == -1 {
 				tokenStart = i
 			}
+			resetVar()
 			current.WriteByte(c)
 			i++
 			continue
@@ -76,6 +105,7 @@ func TokenizeWithSpans(s string) []Token {
 			if tokenStart == -1 {
 				tokenStart = i
 			}
+			resetVar()
 			inDoubleQuote = !inDoubleQuote
 			i++
 			continue
@@ -86,6 +116,7 @@ func TokenizeWithSpans(s string) []Token {
 			if tokenStart == -1 {
 				tokenStart = i
 			}
+			resetVar()
 			if len(subshellStack) > 0 && subshellStack[len(subshellStack)-1] == '`' {
 				subshellStack = subshellStack[:len(subshellStack)-1]
 			} else {
@@ -101,18 +132,21 @@ func TokenizeWithSpans(s string) []Token {
 			if tokenStart == -1 {
 				tokenStart = i
 			}
+			resetVar()
 			arithDepth++
 			current.WriteString("$((")
 			i += 3
 			continue
 		}
 		if c == ')' && i+1 < n && s[i+1] == ')' && arithDepth > 0 {
+			resetVar()
 			arithDepth--
 			current.WriteString("))")
 			i += 2
 			continue
 		}
 		if arithDepth > 0 {
+			resetVar()
 			current.WriteByte(c)
 			i++
 			continue
@@ -123,6 +157,7 @@ func TokenizeWithSpans(s string) []Token {
 			if tokenStart == -1 {
 				tokenStart = i
 			}
+			resetVar()
 			subshellStack = append(subshellStack, '(')
 			current.WriteByte(c)
 			current.WriteByte('(')
@@ -132,6 +167,7 @@ func TokenizeWithSpans(s string) []Token {
 
 		// ) closes innermost subshell
 		if c == ')' && len(subshellStack) > 0 && subshellStack[len(subshellStack)-1] == '(' {
+			resetVar()
 			subshellStack = subshellStack[:len(subshellStack)-1]
 			current.WriteByte(c)
 			i++
@@ -140,6 +176,7 @@ func TokenizeWithSpans(s string) []Token {
 
 		// space splits tokens only at top level
 		if c == ' ' && !inSingleQuote && !inDoubleQuote && len(subshellStack) == 0 {
+			resetVar()
 			if tokenStart != -1 {
 				tokens = append(tokens, Token{
 					Value: current.String(),
@@ -160,6 +197,40 @@ func TokenizeWithSpans(s string) []Token {
 			tokenStart = i
 		}
 		current.WriteByte(c)
+
+		if len(subshellStack) == 0 {
+			wasExpectVarStart := expectVarStart
+			if expectVarStart {
+				if c == '{' && allowBraced && !vc.Braced {
+					vc.Braced = true
+				} else if isIdentStart(c) {
+					expectVarStart = false
+					varPartial.WriteByte(c)
+				} else {
+					resetVar()
+				}
+			} else if inVar {
+				if isIdentPart(c) {
+					varPartial.WriteByte(c)
+				} else {
+					resetVar()
+				}
+			}
+
+			// track the latest valid $var / ${var candidate before cursor
+			if !inVar && c == '$' && !wasExpectVarStart {
+				inVar = true
+				expectVarStart = true
+				vc = VarContext{
+					Active:    true,
+					DollarPos: i,
+				}
+				varPartial.Reset()
+			}
+		} else {
+			resetVar()
+		}
+
 		i++
 	}
 
@@ -188,7 +259,13 @@ func TokenizeWithSpans(s string) []Token {
 		})
 	}
 
-	return tokens
+	if inVar {
+		vc.Partial = varPartial.String()
+	} else {
+		vc = VarContext{}
+	}
+
+	return tokens, vc
 }
 
 // Tokenize parses the input string into shell-like tokens handling quotes

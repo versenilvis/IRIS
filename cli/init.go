@@ -63,10 +63,30 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
     fi
   }
 
+  _iris_send_env() {
+    local k v out=""
+    for k in ${(ko)parameters}; do
+      [[ "$k" == _iris_* || "$k" == "_" ]] && continue
+      if [[ "${parameters[$k]}" == scalar* ]]; then
+        v="${(P)k}"
+        if [[ ( "$v" == /* || "$v" == ~* ) && "$v" != *$'\n'* && "${(U)k}" != *(TOKEN|SECRET|KEY|PASS|AUTH|CRED)* ]]; then
+          out+="$k=$v"$'\n'
+          continue
+        fi
+      fi
+      out+="$k"$'\n'
+    done
+    if [[ "$out" != "$_iris_last_env" ]]; then
+      _iris_last_env="$out"
+      print -u $IRIS_FD -N -r -- "IRIS_ENV:$out" 2>/dev/null
+    fi
+  }
+
   _iris_precmd() {
     local iris_exit_code=$?
     _iris_sync_cwd
     _iris_send_aliases
+    _iris_send_env
     print -u $IRIS_FD -N -r -- "IRIS_CMD_STOP:$iris_exit_code" 2>/dev/null
   }
 
@@ -111,6 +131,7 @@ fi
 if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
   _iris_last_line=""
   _iris_last_aliases=""
+  _iris_last_env=""
 
   _iris_send_aliases() {
     local a
@@ -118,6 +139,29 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
     if [[ "$a" != "$_iris_last_aliases" ]]; then
       _iris_last_aliases="$a"
       printf 'IRIS_ALIASES:%%s\0' "$a" >&$IRIS_FD 2>/dev/null
+    fi
+  }
+
+  _iris_send_env() {
+    local k v out=""
+    while IFS= read -r k; do
+      case "$k" in _iris_*|_|COMP_*) continue ;; esac
+      v="${!k-}"
+      case "$v" in
+        /*|~*)
+          case "$k" in
+            *TOKEN*|*token*|*SECRET*|*secret*|*KEY*|*key*|*PASS*|*pass*|*AUTH*|*auth*|*CRED*|*cred*)
+              out+="$k"$'\n' ;;
+            *)
+              [[ "$v" != *$'\n'* ]] && out+="$k=$v"$'\n' || out+="$k"$'\n' ;;
+          esac ;;
+        *)
+          out+="$k"$'\n' ;;
+      esac
+    done < <(compgen -v 2>/dev/null)
+    if [[ "$out" != "$_iris_last_env" ]]; then
+      _iris_last_env="$out"
+      printf 'IRIS_ENV:%%s\0' "$out" >&$IRIS_FD 2>/dev/null
     fi
   }
 
@@ -136,6 +180,7 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
     local iris_exit_code=$?
     printf 'IRIS_CWD:%%s\0' "$PWD" >&$IRIS_FD 2>/dev/null
     _iris_send_aliases
+    _iris_send_env
     printf 'IRIS_CMD_STOP:%%d\0' "$iris_exit_code" >&$IRIS_FD 2>/dev/null
   }
 
@@ -188,7 +233,38 @@ if set -q IRIS_PID; and set -q IRIS_FD
     set -g _iris_last_line ""
     set -g _iris_last_aliases ""
     set -g _iris_last_abbrs ""
+    set -g _iris_last_env ""
     set -g _iris_last_func_count 0
+
+    function _iris_send_env
+        set -l lines
+        for k in (set -n 2>/dev/null)
+            string match -q '_iris_*' -- "$k"; and continue
+            test "$k" = "_"; and continue
+            set -l v $$k
+            if test (count $v) -eq 1
+                switch "$v"
+                    case '/*' '~*'
+                        if not string match -qi '*TOKEN*' -- "$k"
+                            and not string match -qi '*SECRET*' -- "$k"
+                            and not string match -qi '*KEY*' -- "$k"
+                            and not string match -qi '*PASS*' -- "$k"
+                            and not string match -qi '*AUTH*' -- "$k"
+                            and not string match -qi '*CRED*' -- "$k"
+                            and not string match -q '*\n*' -- "$v"
+                            set -a lines "$k=$v"
+                            continue
+                        end
+                end
+            end
+            set -a lines "$k"
+        end
+        set -l out (string join \n -- $lines)
+        if test "$out" != "$_iris_last_env"
+            set -g _iris_last_env "$out"
+            printf "IRIS_ENV:%%s\x00" "$out" >&$IRIS_FD 2>/dev/null
+        end
+    end
 
     function _iris_postexec --on-event fish_postexec
         printf "IRIS_CMD_STOP:%%d\x00" $status >&$IRIS_FD 2>/dev/null
@@ -196,6 +272,7 @@ if set -q IRIS_PID; and set -q IRIS_FD
 
     function _iris_fish_precmd --on-event fish_prompt
         printf "IRIS_CWD:%%s\x00" "$PWD" >&$IRIS_FD 2>/dev/null
+        _iris_send_env
 
         # fish abbr is builtin and faster, so we check it first
         set -l abbrs (abbr --show 2>/dev/null | string collect)

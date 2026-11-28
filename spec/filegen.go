@@ -81,7 +81,13 @@ func FileGenerator(filters ...string) GeneratorFunc {
 		// check if the partial string contains path separators
 		if i := strings.LastIndexAny(partial, "/\\"); i != -1 {
 			pathDir := partial[:i+1]
-			if filepath.IsAbs(pathDir) || strings.HasPrefix(pathDir, "~") {
+			resolvedDir, hasVar, varOK := resolveVarPathDir(pathDir)
+			if hasVar {
+				if !varOK {
+					return nil
+				}
+				dir = resolvedDir
+			} else if filepath.IsAbs(pathDir) || strings.HasPrefix(pathDir, "~") {
 				if strings.HasPrefix(pathDir, "~") {
 					home, _ := os.UserHomeDir()
 					pathDir = filepath.Join(home, pathDir[1:])
@@ -91,6 +97,9 @@ func FileGenerator(filters ...string) GeneratorFunc {
 				dir = filepath.Join(base, pathDir)
 			}
 			filePrefix = partial[i+1:]
+		} else if strings.HasPrefix(partial, "$") {
+			// incomplete var without slash is handled by inline env completion, not local files
+			return nil
 		}
 
 		entries, err := os.ReadDir(dir)
@@ -142,6 +151,7 @@ func FileGenerator(filters ...string) GeneratorFunc {
 						Cmd:      fullPath + "/",
 						Desc:     "directory",
 						Priority: 50,
+						NoSpace:  true,
 					})
 				} else {
 					// scan only 1 level deeper if there is a filter
@@ -203,4 +213,48 @@ func FileGenerator(filters ...string) GeneratorFunc {
 
 		return results
 	}
+}
+
+func resolveVarPathDir(pathDir string) (string, bool, bool) {
+	if !strings.HasPrefix(pathDir, "$") {
+		return "", false, false
+	}
+
+	var varName, rest string
+	if strings.HasPrefix(pathDir, "${") {
+		end := strings.IndexByte(pathDir[2:], '}')
+		if end <= 0 {
+			return "", true, false
+		}
+		varName = pathDir[2 : 2+end]
+		rest = pathDir[2+end+1:]
+	} else {
+		i := 1
+		for i < len(pathDir) && isIdentPart(pathDir[i]) {
+			i++
+		}
+		if i == 1 {
+			return "", true, false
+		}
+		varName = pathDir[1:i]
+		rest = pathDir[i:]
+	}
+
+	if !isEnvAssign(varName + "=") {
+		return "", true, false
+	}
+
+	val, ok := LookupPathEnv(varName)
+	if !ok || val == "" {
+		return "", true, false
+	}
+	if strings.HasPrefix(val, "~") {
+		home, _ := os.UserHomeDir()
+		if val == "~" {
+			val = home
+		} else if strings.HasPrefix(val, "~/") {
+			val = filepath.Join(home, val[2:])
+		}
+	}
+	return filepath.Join(val, rest), true, true
 }

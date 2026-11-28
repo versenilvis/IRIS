@@ -152,8 +152,15 @@ func lookupInternal(input string, inSubshell bool) []Suggestion {
 		inner := lookupInternal(pctx.RestSegment, inSubshell)
 		for i := range inner {
 			inner[i].Cmd = pctx.LeadingText + inner[i].Cmd
+			if pctx.InQuote {
+				inner[i].NoSpace = true
+			}
 		}
 		return inner
+	}
+	if pctx.Var.Active {
+		beforeDollar := input[:pctx.Var.DollarPos]
+		return envVarSuggestions(beforeDollar, pctx.Var, pctx.InQuote)
 	}
 
 	parsedTokens := TokenizeWithSpans(input)
@@ -253,7 +260,7 @@ func lookupInternal(input string, inSubshell bool) []Suggestion {
 					genResults := spec.Generator(tokens, prefix, partial)
 					for _, g := range genResults {
 						results = append(results, Suggestion{
-							Cmd: strings.TrimSpace(query) + " " + g.Cmd, Desc: g.Desc, Icon: query, Priority: g.Priority,
+							Cmd: strings.TrimSpace(query) + " " + g.Cmd, Desc: g.Desc, Icon: query, Priority: g.Priority, NoSpace: g.NoSpace,
 						})
 					}
 				}
@@ -449,6 +456,7 @@ func lookupInternal(input string, inSubshell bool) []Suggestion {
 					Desc:     g.Desc,
 					Icon:     rootCmdName,
 					Priority: g.Priority,
+					NoSpace:  g.NoSpace,
 				})
 			}
 			return results
@@ -477,6 +485,7 @@ func lookupInternal(input string, inSubshell bool) []Suggestion {
 					Desc:     g.Desc,
 					Icon:     rootCmdName,
 					Priority: g.Priority,
+					NoSpace:  g.NoSpace,
 				})
 			}
 			if !activeOptForPartial.OptionalArg {
@@ -529,7 +538,18 @@ func lookupInternal(input string, inSubshell bool) []Suggestion {
 			}
 
 			suggested := g.Cmd
-			if strings.Contains(suggested, " ") && !strings.HasPrefix(suggested, "\"") {
+			unclosedQuotePrefix := ""
+			if pctx.InQuote && len(parsedTokens) > 0 {
+				rawLast := parsedTokens[len(parsedTokens)-1].Raw
+				if len(rawLast) > 0 && (rawLast[0] == '"' || rawLast[0] == '\'') && rawLast[0] == pctx.QuoteChar {
+					unclosedQuotePrefix = string(rawLast[0])
+				}
+			}
+			if unclosedQuotePrefix != "" {
+				if !strings.HasPrefix(suggested, unclosedQuotePrefix) {
+					suggested = unclosedQuotePrefix + suggested
+				}
+			} else if strings.Contains(suggested, " ") && !strings.HasPrefix(suggested, "\"") {
 				suggested = "\"" + suggested + "\""
 			}
 
@@ -565,6 +585,7 @@ func lookupInternal(input string, inSubshell bool) []Suggestion {
 				Desc:     g.Desc,
 				Icon:     rootCmdName,
 				Priority: g.Priority,
+				NoSpace:  g.NoSpace || pctx.InQuote,
 			})
 		}
 	}
@@ -643,6 +664,7 @@ func lookupInternal(input string, inSubshell bool) []Suggestion {
 							Desc:     g.Desc,
 							Icon:     rootCmdName,
 							Priority: optPriority,
+							NoSpace:  g.NoSpace,
 						})
 					}
 				} else if len(opt.Choices) > 0 {

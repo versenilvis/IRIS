@@ -432,5 +432,82 @@ func TestSubshellInDoubleQuotesTail(t *testing.T) {
 	}
 }
 
+func TestEnvVarTabTailQuoteAndBrace(t *testing.T) {
+	home := t.TempDir()
+	for _, sub := range []string{".config/iris", ".local/share/iris"} {
+		if err := os.MkdirAll(filepath.Join(home, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	term := startIn(t, home,
+		"IRIS_CORE_MODE=spec",
+		"IRIS_UI_MAX_HEIGHT=5",
+	)
+	defer func() { _ = term.Close() }()
+
+	// define an unexported shell variable inside the live session
+	if err := term.Type("IRIS_DEMO_TOK=secret123\r"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitStable(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) tail " inside double quotes must not get a trailing space on Tab
+	if err := term.Type(`echo "Token: $IRIS_DEMO_T"`); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitStable(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.SendKeys("\x1b[D"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitForText("$IRIS_DEMO_TOK", 10*time.Second); err != nil {
+		t.Fatalf("env var menu never appeared for quote tail: %v\n%s", err, screen(term))
+	}
+	if err := term.SendKeys("\t"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitStable(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	scrQuote := screen(term)
+	if !strings.Contains(scrQuote, `> echo "Token: $IRIS_DEMO_TOK"`) {
+		t.Fatalf("expected quote tail prompt without space before \", got:\n%s", scrQuote)
+	}
+
+	// clear line and test 2) tail } inside braced var
+	if err := term.SendKeys("\x15"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitStable(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.Type(`echo ${IRIS_DEMO_T}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitStable(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.SendKeys("\x1b[D"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitForText("${IRIS_DEMO_TOK", 10*time.Second); err != nil {
+		t.Fatalf("env var menu never appeared for brace tail: %v\n%s", err, screen(term))
+	}
+	if err := term.SendKeys("\t"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitStable(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	scrBrace := screen(term)
+	if !strings.Contains(scrBrace, `> echo ${IRIS_DEMO_TOK}`) {
+		t.Fatalf("expected brace tail prompt without space before }, got:\n%s", scrBrace)
+	}
+}
+
 
 

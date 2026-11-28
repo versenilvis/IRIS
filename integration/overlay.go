@@ -322,6 +322,15 @@ func (o *Overlay) GetCurrentCmd() string {
 	return ""
 }
 
+func (o *Overlay) GetCurrentItem() (spec.Suggestion, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if len(o.Items) > 0 && o.Cursor >= 0 && o.Cursor < len(o.Items) {
+		return o.Items[o.Cursor], true
+	}
+	return spec.Suggestion{}, false
+}
+
 func (o *Overlay) GetTopCmd() string {
 	o.mu.Lock()
 	defer o.mu.Unlock()

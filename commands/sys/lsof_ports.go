@@ -123,8 +123,8 @@ var commonDevPorts = []struct {
 
 func protocolOptions() []spec.Suggestion {
 	return []spec.Suggestion{
-		{Cmd: "TCP:", Desc: "TCP protocol", Priority: 80},
-		{Cmd: "UDP:", Desc: "UDP protocol", Priority: 80},
+		{Cmd: "TCP:", Desc: "TCP protocol", Priority: 80, NoSpace: true},
+		{Cmd: "UDP:", Desc: "UDP protocol", Priority: 80, NoSpace: true},
 		{Cmd: "4", Desc: "IPv4 only", Priority: 75},
 		{Cmd: "6", Desc: "IPv6 only", Priority: 75},
 	}

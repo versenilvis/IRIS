@@ -744,6 +744,11 @@ func runWrapper() {
 				continue
 			}
 
+			if payload, ok := strings.CutPrefix(query, "IRIS_ENV:"); ok {
+				spec.ParseLiveEnvPayload(payload)
+				continue
+			}
+
 			if query == "IRIS_CMD_START" {
 				isCommandActive.Store(true)
 				bufferSynced.Store(true)
@@ -1258,38 +1263,13 @@ func runWrapper() {
 				if matched, consumed := config.MatchKey(inputSlice[i:], config.Get().Keybindings.SelectSuggestion); matched && config.Get().Keybindings.SelectSuggestion != "" {
 					if overlay.IsVisible() {
 						intercepted = true
-						selected := overlay.GetCurrentCmd()
-						if selected != "" {
+						if selected, ok := overlay.GetCurrentItem(); ok && selected.Cmd != "" {
 							activeModeMu.RLock()
 							currentMode := activeMode
 							activeModeMu.RUnlock()
 
 							bufferMu.Lock()
-							var tail string
-							if currentMode == "spec" && cursorOffset > 0 && cursorOffset <= len([]rune(naiveBuffer)) {
-								r := []rune(naiveBuffer)
-								tail = string(r[len(r)-cursorOffset:])
-							}
-
-							newBuffer := selected
-							if currentMode == "spec" {
-								if tail != "" && strings.HasSuffix(selected, tail) {
-									body := strings.TrimSuffix(selected, tail)
-									body = strings.TrimSpace(body)
-									if strings.HasSuffix(body, "/") || strings.HasSuffix(body, "\\") {
-										newBuffer = body + tail
-									} else {
-										newBuffer = body + " " + tail
-									}
-								} else {
-									s := strings.TrimSpace(selected)
-									if strings.HasSuffix(s, "/") || strings.HasSuffix(s, "\\") {
-										newBuffer = s
-									} else {
-										newBuffer = s + " "
-									}
-								}
-							}
+							newBuffer, newOffset, tail := applyTabCompletion(naiveBuffer, cursorOffset, selected, currentMode)
 
 							naiveBuffer = newBuffer
 							replace := shell.ReplaceLine([]byte(newBuffer), cursorOffset)
@@ -1297,10 +1277,8 @@ func runWrapper() {
 								for range len([]rune(tail)) {
 									replace = append(replace, 0x1b, '[', 'D')
 								}
-								cursorOffset = len([]rune(tail))
-							} else {
-								cursorOffset = 0
 							}
+							cursorOffset = newOffset
 							bufferMu.Unlock()
 							_, _ = ptmx.Write(replace)
 

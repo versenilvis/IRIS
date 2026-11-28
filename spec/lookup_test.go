@@ -795,3 +795,125 @@ func TestLookup_SubshellMachineOutputBoost(t *testing.T) {
 		}
 	})
 }
+
+func TestLookup_InlineEnvVarExpansion(t *testing.T) {
+	ResetRegistry()
+	ResetLiveEnv()
+	t.Setenv("IRIS_TEST_TOKEN", "supersecret")
+	t.Setenv("iris_lower_var", "lowerval")
+
+	t.Run("inline env inside double quote keeps prefix and sets NoSpace", func(t *testing.T) {
+		res := Lookup(`echo "Token: $IRIS_TEST_T`)
+		if len(res) == 0 {
+			t.Fatalf("expected suggestion for inline env var")
+		}
+		if res[0].Cmd != `echo "Token: $IRIS_TEST_TOKEN` {
+			t.Errorf("Cmd = %q, want %q", res[0].Cmd, `echo "Token: $IRIS_TEST_TOKEN`)
+		}
+		if !res[0].NoSpace {
+			t.Errorf("expected NoSpace=true inside quotes")
+		}
+		if strings.Contains(res[0].Desc, "supersecret") {
+			t.Errorf("Desc must not leak secret value, got %q", res[0].Desc)
+		}
+	})
+
+	t.Run("braced env var keeps prefix and sets NoSpace", func(t *testing.T) {
+		res := Lookup(`echo "val=${IRIS_TEST_T`)
+		if len(res) == 0 || res[0].Cmd != `echo "val=${IRIS_TEST_TOKEN` || !res[0].NoSpace {
+			t.Fatalf("unexpected braced result: %+v", res)
+		}
+	})
+
+	t.Run("case-sensitive match preferred over case-insensitive fallback", func(t *testing.T) {
+		t.Setenv("DEMO_CASE", "upper")
+		t.Setenv("demo_case", "lower")
+
+		resUpper := Lookup(`echo $DEMO_C`)
+		if len(resUpper) != 1 || resUpper[0].Cmd != "echo $DEMO_CASE" {
+			t.Errorf("expected exact case DEMO_CASE only, got: %+v", resUpper)
+		}
+
+		resFallback := Lookup(`echo $DeMo_c`)
+		if len(resFallback) < 2 {
+			t.Errorf("expected case-insensitive fallback matches, got: %+v", resFallback)
+		}
+		foundUpper := false
+		for _, r := range resFallback {
+			if r.Cmd == "echo $DEMO_CASE" {
+				foundUpper = true
+			}
+		}
+		if !foundUpper {
+			t.Errorf("fallback should insert real uppercase var name, got: %+v", resFallback)
+		}
+	})
+
+	t.Run("single quote and escaped dollar suppress suggestions", func(t *testing.T) {
+		if res := Lookup(`echo 'Token: $IRIS_TEST_T`); len(res) != 0 {
+			t.Errorf("expected no suggestions inside single quote, got: %+v", res)
+		}
+		if res := Lookup(`echo \$IRIS_TEST_T`); len(res) != 0 {
+			t.Errorf("expected no suggestions for escaped dollar, got: %+v", res)
+		}
+	})
+
+	t.Run("dollar with empty partial lists env vars", func(t *testing.T) {
+		res := Lookup(`echo $`)
+		if len(res) < 2 {
+			t.Errorf("expected multiple env vars for bare $, got %d", len(res))
+		}
+	})
+
+	t.Run("subshell env var preserves outer prefix", func(t *testing.T) {
+		res := Lookup(`echo "$(ls $IRIS_TEST_T`)
+		if len(res) == 0 || res[0].Cmd != `echo "$(ls $IRIS_TEST_TOKEN` || !res[0].NoSpace {
+			t.Errorf("unexpected subshell env var result: %+v", res)
+		}
+	})
+
+	t.Run("live env IPC payload and path expansion", func(t *testing.T) {
+		tmp := t.TempDir()
+		subDir := filepath.Join(tmp, "Documents")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		docFile := filepath.Join(tmp, "notes.txt")
+		if err := os.WriteFile(docFile, []byte("hi"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// simulate IRIS_ENV: MY_HOME=/tmp/... and unexported SHELL_ONLY_VAR (name-only)
+		ParseLiveEnvPayload("SHELL_ONLY_VAR\nMY_HOME=" + tmp + "\n")
+		t.Cleanup(ResetLiveEnv)
+
+		// unexported shell var name is suggested
+		resVar := Lookup(`echo "Token: $SHELL_ONLY_V`)
+		if len(resVar) == 0 || resVar[0].Cmd != `echo "Token: $SHELL_ONLY_VAR` {
+			t.Errorf("expected unexported var completion, got: %+v", resVar)
+		}
+
+		// non-path var with slash fails silently without literal directory fallback
+		if resSilent := Lookup(`ls $SHELL_ONLY_VAR/`); len(resSilent) != 0 {
+			t.Errorf("expected empty result for non-path var slash, got: %+v", resSilent)
+		}
+
+		// path-like var lists real files/dirs while preserving $MY_HOME/
+		resPath := Lookup(`ls $MY_HOME/Doc`)
+		if len(resPath) != 1 || resPath[0].Cmd != `ls $MY_HOME/Documents/` || !resPath[0].NoSpace {
+			t.Errorf("expected $MY_HOME/Documents/ with NoSpace, got: %+v", resPath)
+		}
+
+		// quoted path-like var preserves opening quote and NoSpace
+		resQuotedPath := Lookup(`ls "$MY_HOME/not`)
+		if len(resQuotedPath) != 1 || resQuotedPath[0].Cmd != `ls "$MY_HOME/notes.txt` || !resQuotedPath[0].NoSpace {
+			t.Errorf(`expected ls "$MY_HOME/notes.txt with NoSpace, got: %+v`, resQuotedPath)
+		}
+
+		// braced path-like var preserves ${MY_HOME}/
+		resBracedPath := Lookup(`ls ${MY_HOME}/Doc`)
+		if len(resBracedPath) != 1 || resBracedPath[0].Cmd != `ls ${MY_HOME}/Documents/` {
+			t.Errorf("expected ${MY_HOME}/Documents/, got: %+v", resBracedPath)
+		}
+	})
+}

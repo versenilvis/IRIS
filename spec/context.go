@@ -2,6 +2,8 @@ package spec
 
 import (
 	"strings"
+
+	"github.com/versenilvis/iris/integration/shell"
 )
 
 type segmentKind int
@@ -29,6 +31,7 @@ type ParsedContext struct {
 	InSubshell    bool
 	SubshellDepth int
 	InHeredoc     bool
+	Var           VarContext
 	LeadingText   string
 	RestSegment   string
 }
@@ -385,7 +388,11 @@ func ParseContext(input string, cursorPos int) ParsedContext {
 	segment := activeCtx.segment
 	outerPrefix := activeCtx.outerPrefix
 
-	tokens := TokenizeWithSpans(segment)
+	allowBraced := shell.Current == nil || shell.Current.GetName() != "fish"
+	tokens, varCtx := TokenizeWithVarState(segment, allowBraced)
+	if varCtx.Active {
+		varCtx.DollarPos += len(outerPrefix)
+	}
 
 	heredocIdx := -1
 	for i, tok := range tokens {
@@ -518,6 +525,7 @@ func ParseContext(input string, cursorPos int) ParsedContext {
 		InSubshell:    inSubshell,
 		SubshellDepth: subshellDepth,
 		InHeredoc:     inHeredoc,
+		Var:           varCtx,
 		LeadingText:   leadingText,
 		RestSegment:   restSegment,
 	}

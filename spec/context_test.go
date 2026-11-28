@@ -2,6 +2,8 @@ package spec
 
 import (
 	"testing"
+
+	"github.com/versenilvis/iris/integration/shell"
 )
 
 func TestExtractActiveContext(t *testing.T) {
@@ -149,4 +151,71 @@ func TestParseContext(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseContext_VarExpansion(t *testing.T) {
+	prevShell := shell.Current
+	shell.Init("zsh")
+	defer func() { shell.Current = prevShell }()
+
+	tests := []struct {
+		input         string
+		wantActive    bool
+		wantBraced    bool
+		wantPartial   string
+		wantInQuote   bool
+		wantSubshell  int
+	}{
+		{`echo "Token: $TOK`, true, false, "TOK", true, 0},
+		{`echo "val=${TOK`, true, true, "TOK", true, 0},
+		{`echo 'Token: $TOK`, false, false, "", true, 0},
+		{`echo \$TOK`, false, false, "", false, 0},
+		{`echo $1`, false, false, "", false, 0},
+		{`echo $?`, false, false, "", false, 0},
+		{`echo $$`, false, false, "", false, 0},
+		{`echo $`, true, false, "", false, 0},
+		{`echo $(ls $HO`, true, false, "HO", false, 1},
+		{`echo "$(ls $HO`, true, false, "HO", true, 1},
+		{`echo "${TOKEN:-$DE`, true, false, "DE", true, 0},
+		{`PATH="$HOME/bin:$PA`, true, false, "PA", true, 0},
+		{`echo "Token: $TOKEN"`, false, false, "", false, 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			got := ParseContext(tt.input, -1)
+			if got.Var.Active != tt.wantActive {
+				t.Errorf("Var.Active = %v, want %v", got.Var.Active, tt.wantActive)
+			}
+			if got.Var.Braced != tt.wantBraced {
+				t.Errorf("Var.Braced = %v, want %v", got.Var.Braced, tt.wantBraced)
+			}
+			if got.Var.Partial != tt.wantPartial {
+				t.Errorf("Var.Partial = %q, want %q", got.Var.Partial, tt.wantPartial)
+			}
+			if got.InQuote != tt.wantInQuote {
+				t.Errorf("InQuote = %v, want %v", got.InQuote, tt.wantInQuote)
+			}
+			if got.SubshellDepth != tt.wantSubshell {
+				t.Errorf("SubshellDepth = %d, want %d", got.SubshellDepth, tt.wantSubshell)
+			}
+			if tt.wantActive {
+				if got.Var.DollarPos < 0 || got.Var.DollarPos >= len(tt.input) || tt.input[got.Var.DollarPos] != '$' {
+					t.Errorf("Var.DollarPos = %d invalid for %q", got.Var.DollarPos, tt.input)
+				}
+			}
+		})
+	}
+
+	t.Run("fish skips bash braced syntax but expands $VAR in double quote", func(t *testing.T) {
+		shell.Init("fish")
+		gotBraced := ParseContext(`echo "val=${TOK`, -1)
+		if gotBraced.Var.Active {
+			t.Errorf("fish should not treat ${TOK as braced env var, got %+v", gotBraced.Var)
+		}
+		gotPlain := ParseContext(`echo "Token: $TOK`, -1)
+		if !gotPlain.Var.Active || gotPlain.Var.Partial != "TOK" {
+			t.Errorf("fish should expand $TOK in double quote, got %+v", gotPlain.Var)
+		}
+	})
 }
