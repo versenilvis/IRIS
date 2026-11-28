@@ -17,7 +17,7 @@
   [![Documentation](https://img.shields.io/badge/docs-available-brightgreen?style=for-the-badge&logo=github&logoColor=white)](#install)
   [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=for-the-badge&logo=github&logoColor=white)](./CONTRIBUTING.md)
 
-  <a href="#why-iris-instead-of-fig">Comparison</a> · <a href="#install">Install</a> · <a href="#default-shortcuts">Shortcuts</a> · <a href="#configuration-guide">Configuration</a> · <a href="#reporting-bugs">Reporting bugs</a>
+  <a href="#why-iris-instead-of-fig">Comparison</a> · <a href="#install">Install</a> · <a href="#default-shortcuts">Shortcuts</a> · <a href="#configuration-guide">Configuration</a> · <a href="#reporting-bugs">Reporting bugs</a> · <a href="./.github/README.zh-CN.md">简体中文</a>
   <p>IRIS (Intelligent Real-time Input Suggestion) - A shell auto-completion tool that works like code editor's IntelliSense</p>
 
 </div>
@@ -50,7 +50,7 @@ Run iris wherever you already work; your local machine, a remote server, or anyw
 ## Why IRIS instead of Fig
 
 > [!IMPORTANT]
-> **[Fig](https://app.fig.io/) was officially sunset in September 2024 and migrated to Amazon Q Developer (which requires cloud authentication and proprietary bloat)**
+> **[Fig](https://app.fig.io/) was officially sunset in September 2024 and migrated to Amazon Q Developer (which requires cloud authentication and proprietary bloat)**\
 > **IRIS is the lightweight, open-source, zero-telemetry alternative built purely on native Go and TTY with no accounts, no GUI app, and no background daemons required**
 
 ### How it compares
@@ -144,13 +144,13 @@ If you are using Nix Flakes, you can consume this module directly without buildi
    nix profile add github:versenilvis/iris
    ```
 
-   **Option C: Using Home Manager**
+   **Option C: Using Home Manager**\
    *(Ensure you pass `inputs` to modules via `extraSpecialArgs`)*
    ```nix
    home.packages = [ inputs.iris.packages.${pkgs.system}.default ];
    ```
 
-   **Option D: Without Home Manager (NixOS System)**
+   **Option D: Without Home Manager (NixOS System)**\
    *(Ensure you pass `inputs` to modules via `specialArgs`)*
    ```nix
    environment.systemPackages = [ inputs.iris.packages.${pkgs.system}.default ];
@@ -417,7 +417,7 @@ timeout_ms = 5000  # ms before giving up
 </div>
 
 > [!TIP]
-> **We keep all available theme templates in the [`themes/`](./themes) directory**
+> **We keep all available theme templates in the [`themes/`](./themes) directory**\
 > **Feel free to create your own theme or contribute a new color scheme by adding it to this directory**
 
 IRIS has theme TOML configuration file located at `~/.config/iris/theme.toml`
