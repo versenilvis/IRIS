@@ -42,6 +42,12 @@ if [[ -o interactive ]] && [ -t 0 ] && [ -z "$IRIS_PID" ] && [ -z "$IRIS_RESCUE"
     exec iris
 fi
 
+# a nested shell on the same tty inherits IRIS_FD but not the descriptor,
+# so the prompt hook must not be installed
+if [ -n "$IRIS_FD" ]; then
+    { true >&"$IRIS_FD"; } 2>/dev/null || unset IRIS_PID IRIS_IS_CHILD IRIS_FD IRIS_TTY
+fi
+
 # Iris Autocomplete Hook
 if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
   # the cursor comes with the line: sending only $LBUFFER made iris drop
@@ -105,6 +111,12 @@ if [[ $- == *i* ]] && [ -t 0 ] && [ -z "$IRIS_PID" ] && [ -z "$IRIS_RESCUE" ] &&
         unset FNM_MULTISHELL_PATH
     fi
     exec iris
+fi
+
+# a nested shell on the same tty inherits IRIS_FD but not the descriptor,
+# so the prompt hook must not be installed
+if [ -n "$IRIS_FD" ]; then
+    { true >&"$IRIS_FD"; } 2>/dev/null || unset IRIS_PID IRIS_IS_CHILD IRIS_FD IRIS_TTY
 fi
 
 # Iris Autocomplete Hook
@@ -180,6 +192,11 @@ if status is-interactive; and test -t 0; and not set -q IRIS_PID; and not set -q
         set -e FNM_MULTISHELL_PATH
     end
     exec iris
+end
+
+# a nested shell on the same tty inherits IRIS_FD but not the descriptor
+if set -q IRIS_FD; and test -d /dev/fd; and not test -e /dev/fd/$IRIS_FD
+    set -e IRIS_PID IRIS_IS_CHILD IRIS_FD IRIS_TTY
 end
 
 # Iris Autocomplete Hook
