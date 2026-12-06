@@ -72,6 +72,9 @@ atuin-db-path = ""
 # probe unknown binaries with ` + "`__complete`" + ` for Cobra-based CLI suggestions.
 cobra-probe-enabled = true
 
+# include command spec suggestions while in history mode
+spec-in-history = true
+
 # what navigate-up/navigate-down do while the menu is closed:
 # "history" = browse iris history, "shell" = leave the key to the shell (e.g. atuin)
 navigate-closed = "history"

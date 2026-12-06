@@ -333,6 +333,7 @@ auto-close = false             # 自动闭合括号和引号 (会与 Shell 自�
 atuin-history = 0              # 0 = Shell 历史, 1 = atuin, 2 = 两者都用
 atuin-db-path = ""             # atuin history.db 路径，留空使用默认路径
 cobra-probe-enabled = true     # 对 cobra 命令二进制文件回退探测补全
+spec-in-history = true         # 在 history 模式下是否包含 spec 补全建议
 navigate-closed = "history"    # 菜单关闭时："history" 浏览 iris 历史，"shell" 交还按键给 Shell (如 atuin)
 
 [ui]
