@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.8.2](https://github.com/versenilvis/iris/releases/tag/v0.8.2) - 2026-12-06
+
+### Bug fixes
+
+- Ignore a closed IRIS_FD inherited by a nested shell ([#200](https://github.com/versenilvis/iris/issues/200)) ([123f0a](https://github.com/versenilvis/iris/commit/123f0ade2c58c0d7e218a12298cf1641afe5a8b4))
+- Iris doesn't show pasted command in bash ([#203](https://github.com/versenilvis/iris/issues/203)) ([52bb8f](https://github.com/versenilvis/iris/commit/52bb8fb46898e11d88f8645211f439bc162a4565))
+- Resolve directory tab refresh and ctrl+f ghost text ([#204](https://github.com/versenilvis/iris/issues/204)) ([cac68e](https://github.com/versenilvis/iris/commit/cac68e5ef8b3a53ceabbb58a0c690778f259f77c))
+
+### Documentation
+
+- Chinese docs ([bd4ed8](https://github.com/versenilvis/iris/commit/bd4ed869d906a0036d349347bafc85a5399355ac))
+- Add chinese doc link ([ce4807](https://github.com/versenilvis/iris/commit/ce48071411734a8901c492db3e9fc06c707020bd))
+
+### Features
+
+- Spec-in-history config option ([#202](https://github.com/versenilvis/iris/issues/202)) ([50d27b](https://github.com/versenilvis/iris/commit/50d27bd38b4262d5b956d113f22b8ecdd1ec2730))
+- Preview on first esc, close menu on second time ([#205](https://github.com/versenilvis/iris/issues/205)) ([7403c4](https://github.com/versenilvis/iris/commit/7403c4aa291da53710c0c2b52a00572654e07708))
+- Preserve iris session and state across shell switches ([#206](https://github.com/versenilvis/iris/issues/206)) ([121492](https://github.com/versenilvis/iris/commit/121492c4e8146aacf0e0b3841284f9a1c5eac89b))
+
 ## [v0.8.1](https://github.com/versenilvis/iris/releases/tag/v0.8.1) - 2026-11-20
 
 ### Features
