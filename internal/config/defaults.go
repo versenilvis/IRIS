@@ -16,6 +16,7 @@ func DefaultConfig() *Config {
 			AutoExecute:       false,
 			AutoClose:         false,
 			CobraProbeEnabled: true,
+			SpecInHistory:     true,
 			NavigateClosed:    "history",
 		},
 		UI: UIConfig{

@@ -351,6 +351,7 @@ debug = false
 expand-alias = true
 auto-execute = false
 auto-close = false
+spec-in-history = true
 navigate-closed = "history"
 
 [ui]

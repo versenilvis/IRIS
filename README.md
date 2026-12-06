@@ -321,6 +321,7 @@ auto-close = false             # automatically close brackets and quotes (confli
 atuin-history = 0              # 0 = shell history, 1 = atuin, 2 = both
 atuin-db-path = ""             # path to atuin's history.db, empty = use default
 cobra-probe-enabled = true     # fall back to probing cobra binaries for completions
+spec-in-history = true         # include spec suggestions while in history mode
 navigate-closed = "history"    # menu closed: "history" browses iris history, "shell" hands the key to the shell (atuin)
 
 [ui]

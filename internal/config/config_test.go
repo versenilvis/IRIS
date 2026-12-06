@@ -35,6 +35,9 @@ func TestDefaultConfigAndState(t *testing.T) {
 	if !cfg.Core.CobraProbeEnabled {
 		t.Errorf("expected cobra probing to be enabled by default")
 	}
+	if !cfg.Core.SpecInHistory {
+		t.Errorf("expected spec-in-history to be enabled by default")
+	}
 
 	// test manual provider registration
 	cfg.AI.Provider = "custom"
@@ -117,6 +120,7 @@ func TestValidationAndEnvironmentOverrides(t *testing.T) {
 	tomlContent := `
 [core]
 shell-login = true
+spec-in-history = false
 
 [ai]
 enabled = true
@@ -158,6 +162,9 @@ model = "qwen-2.5-coder-32b"
 	}
 	if !cfg.Core.ShellLogin {
 		t.Errorf("expected login shell to be enabled from TOML")
+	}
+	if cfg.Core.SpecInHistory {
+		t.Errorf("expected spec-in-history to be disabled from TOML")
 	}
 	if cfg.Core.Shell != "fish" {
 		t.Errorf("expected shell fish, got %q", cfg.Core.Shell)
