@@ -212,6 +212,7 @@ func runWrapper() {
 	var bufferSynced atomic.Bool
 	bufferSynced.Store(true)
 	var userNavigated atomic.Bool
+	var historyPreviewOnly atomic.Bool
 	var renderMenuNow func()
 	var intercepted bool
 
@@ -551,7 +552,7 @@ func runWrapper() {
 
 			bufferMu.Lock()
 			activeModeMu.RLock()
-			isHistMode := activeMode == "history"
+			isHistMode := activeMode == "history" && !historyPreviewOnly.Load()
 			activeModeMu.RUnlock()
 			var toWrite []byte
 			if isHistMode && selectedCmd != "" {
@@ -563,11 +564,7 @@ func runWrapper() {
 			offsetCopy := cursorOffset
 			bufferMu.Unlock()
 
-			// ghost text is derived from TypedQuery, so history navigation that
-			// rewrites the buffer must move it too or the hint lags a selection
-			// the highlight moves now, but the shell's line only catches up
-			// when the held-back rewrite lands
-			overlay.SetSelection(bufCopy)
+			// keep TypedQuery untouched so Esc/Ctrl+R can restore what the user typed
 			overlay.SetCursorOffset(offsetCopy)
 
 			draw := func() {
@@ -624,7 +621,7 @@ func runWrapper() {
 					}
 				}
 
-				selected := overlay.SetHistoryList(historyList, dir == "up")
+				selected := overlay.SetHistoryList(historyList, dir == "up", bufQuery)
 				if selected != "" {
 					bufferMu.Lock()
 					naiveBuffer = selected
@@ -1109,6 +1106,7 @@ func runWrapper() {
 				}
 
 				if matched, consumed := config.MatchKey(inputSlice[i:], config.Get().Keybindings.ToggleMenu); matched {
+					historyPreviewOnly.Store(false)
 					intercepted = true
 					newVal := !suggestionsEnabled.Load()
 					suggestionsEnabled.Store(newVal)
@@ -1148,6 +1146,7 @@ func runWrapper() {
 						_, _ = ptmx.Write(replace)
 					}
 					userNavigated.Store(false)
+					historyPreviewOnly.Store(false)
 					overlay.Show()
 					shouldOverlayDraw = true
 					continue
@@ -1288,6 +1287,7 @@ func runWrapper() {
 
 						overlay.SetUserNavigated(false)
 						userNavigated.Store(false)
+						historyPreviewOnly.Store(false)
 						if isDir {
 							// clear the old menu before the shell rewrites the line so stale rows aren't left below
 							writeStdout([]byte(overlay.ClearAndDisable()))
@@ -1445,6 +1445,7 @@ func runWrapper() {
 					disableGhostText.Store(config.Get().UI.GhostText == config.GhostTextOff)
 					shouldOverlayDraw = false
 					userNavigated.Store(false)
+					historyPreviewOnly.Store(false)
 					continue
 				}
 
@@ -1559,10 +1560,68 @@ func runWrapper() {
 					}
 
 					if !intercepted {
+						isStandaloneEsc := n == 1 && b == '\033'
+						if isStandaloneEsc {
+							activeModeMu.RLock()
+							isHistMode := activeMode == "history"
+							activeModeMu.RUnlock()
+							if overlay.IsVisible() && isHistMode && userNavigated.Load() && !historyPreviewOnly.Load() {
+								intercepted = true
+								historyPreviewOnly.Store(true)
+								typedQuery := overlay.GetTypedQuery()
+								bufferMu.Lock()
+								naiveBuffer = typedQuery
+								replace := shell.ReplaceLine([]byte(typedQuery), cursorOffset)
+								cursorOffset = 0
+								bufferMu.Unlock()
+
+								overlay.SetCursorOffset(0)
+								overlay.SetScreenLine(typedQuery)
+								writeStdout([]byte(overlay.HideGhostTextSync()))
+
+								draw := func() {
+									var sb strings.Builder
+									if !disableGhostText.Load() {
+										sb.WriteString(overlay.RenderGhostText(typedQuery, true, true))
+									}
+									sb.WriteString(overlay.Render())
+									writeStdout([]byte(sb.String()))
+								}
+								_, _ = ptmx.Write(replace)
+								drawAfterEcho(echoMarker(typedQuery), draw)
+								continue
+							}
+							if overlay.IsVisible() || historyPreviewOnly.Load() {
+								intercepted = true
+								historyPreviewOnly.Store(false)
+								userNavigated.Store(false)
+								renderMu.Lock()
+								if renderTimer != nil {
+									renderTimer.Stop()
+									renderTimer = nil
+								}
+								renderMu.Unlock()
+								deferredDrawMu.Lock()
+								deferredDraw = nil
+								if deferredDrawTimer != nil {
+									deferredDrawTimer.Stop()
+									deferredDrawTimer = nil
+								}
+								deferredDrawMu.Unlock()
+								echoMu.Lock()
+								echoWant = nil
+								echoSeen = echoSeen[:0]
+								echoMu.Unlock()
+								writeStdout([]byte(overlay.ClearAndDisable()))
+								disableGhostText.Store(true)
+								continue
+							}
+							historyPreviewOnly.Store(false)
+							userNavigated.Store(false)
+						}
 						writeStdout([]byte(overlay.ClearAndDisable()))
 						disableGhostText.Store(true)
 
-						isStandaloneEsc := n == 1 && b == '\033'
 						if !isLeftRightArrow && !isStandaloneEsc {
 							bufferSynced.Store(false)
 							bufferMu.Lock()
@@ -1584,6 +1643,7 @@ func runWrapper() {
 					continue
 				}
 				if b == 0x03 || b == 0x15 { // ctrl+c, ctrl+u
+					historyPreviewOnly.Store(false)
 					intercepted = true
 					writeStdout([]byte(overlay.ClearAndDisable()))
 					SetCurrentAISuggestion(nil)
@@ -1606,10 +1666,12 @@ func runWrapper() {
 					disableGhostText.Store(config.Get().UI.GhostText == config.GhostTextOff)
 					shouldOverlayDraw = false
 					userNavigated.Store(false)
+					historyPreviewOnly.Store(false)
 					continue
 				}
 
 				if !intercepted {
+					historyPreviewOnly.Store(false)
 					bufferMu.Lock()
 					decision := HandleAutoclose(b, naiveBuffer, cursorOffset, config.Get().Core.AutoClose, inBracketedPaste || n > 1, isAltScreenActive.Load(), bufferSynced.Load())
 					if decision.Action != AutocloseNone {
