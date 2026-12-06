@@ -1560,7 +1560,6 @@ func runWrapper() {
 					}
 
 					if !intercepted {
-					historyPreviewOnly.Store(false)
 						isStandaloneEsc := n == 1 && b == '\033'
 						if isStandaloneEsc {
 							activeModeMu.RLock()
