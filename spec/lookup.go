@@ -13,25 +13,69 @@ import (
 )
 
 var (
-	ShellAliases   = map[string]string{}
-	ShellAbbrs     = map[string]string{}
-	shellAliasesMu sync.RWMutex
-	hasLiveAliases bool
-	hasLiveAbbrs   bool
+	ShellAliases       = map[string]string{}
+	ShellAbbrs         = map[string]string{}
+	liveAliasesByShell = map[string]map[string]string{}
+	liveAbbrsByShell   = map[string]map[string]string{}
+	shellAliasesMu     sync.RWMutex
+	hasLiveAliases     bool
+	hasLiveAbbrs       bool
 )
 
 func SetLiveAliases(aliases map[string]string) {
+	shellName := ""
+	if cur := shell.GetCurrent(); cur != nil {
+		shellName = cur.GetName()
+	}
+	SetLiveAliasesForShell(shellName, aliases)
+}
+
+func SetLiveAliasesForShell(shellName string, aliases map[string]string) {
 	shellAliasesMu.Lock()
 	ShellAliases = aliases
 	hasLiveAliases = true
+	if shellName != "" {
+		liveAliasesByShell[shellName] = aliases
+	}
 	shellAliasesMu.Unlock()
 }
 
 func SetLiveAbbrs(abbrs map[string]string) {
+	shellName := ""
+	if cur := shell.GetCurrent(); cur != nil {
+		shellName = cur.GetName()
+	}
+	SetLiveAbbrsForShell(shellName, abbrs)
+}
+
+func SetLiveAbbrsForShell(shellName string, abbrs map[string]string) {
 	shellAliasesMu.Lock()
 	ShellAbbrs = abbrs
 	hasLiveAbbrs = true
+	if shellName != "" {
+		liveAbbrsByShell[shellName] = abbrs
+	}
 	shellAliasesMu.Unlock()
+}
+
+// ActivateShellAliases swaps cached live aliases and abbrs when switching shells
+func ActivateShellAliases(shellName string) {
+	shellAliasesMu.Lock()
+	defer shellAliasesMu.Unlock()
+	if cached, ok := liveAliasesByShell[shellName]; ok {
+		ShellAliases = cached
+		hasLiveAliases = true
+	} else {
+		ShellAliases = map[string]string{}
+		hasLiveAliases = false
+	}
+	if cached, ok := liveAbbrsByShell[shellName]; ok {
+		ShellAbbrs = cached
+		hasLiveAbbrs = true
+	} else {
+		ShellAbbrs = map[string]string{}
+		hasLiveAbbrs = false
+	}
 }
 
 func ResetLiveAliases() {
@@ -40,6 +84,8 @@ func ResetLiveAliases() {
 	hasLiveAbbrs = false
 	ShellAliases = map[string]string{}
 	ShellAbbrs = map[string]string{}
+	liveAliasesByShell = map[string]map[string]string{}
+	liveAbbrsByShell = map[string]map[string]string{}
 	shellAliasesMu.Unlock()
 }
 
@@ -63,20 +109,21 @@ func GetAliasesCopy() map[string]string {
 // e.g. Lookup("git che") -> suggests "git checkout"
 // e.g. Lookup("git checkout ") -> suggests branch names via generator
 func Lookup(input string) []Suggestion {
+	curShell := shell.GetCurrent()
 	shellAliasesMu.RLock()
-	needsAliasScan := shell.Current != nil && !hasLiveAliases
-	needsAbbrScan := shell.Current != nil && !hasLiveAbbrs
+	needsAliasScan := curShell != nil && !hasLiveAliases
+	needsAbbrScan := curShell != nil && !hasLiveAbbrs
 	shellAliasesMu.RUnlock()
 
 	// fallback to static file scan before live shell IPC arrives
 	if needsAliasScan || needsAbbrScan {
 		var aliases map[string]string
 		if needsAliasScan {
-			aliases = shell.Current.ScanAliases()
+			aliases = curShell.ScanAliases()
 		}
 		var abbrs map[string]string
 		if needsAbbrScan {
-			if scanner, ok := shell.Current.(shell.AbbrScanner); ok {
+			if scanner, ok := curShell.(shell.AbbrScanner); ok {
 				abbrs = scanner.ScanAbbrs()
 			}
 		}
