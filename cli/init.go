@@ -137,13 +137,6 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
     printf 'IRIS_CMD_START\0' >&$IRIS_FD 2>/dev/null
   }
 
-  _iris_send_line() {
-    if [[ "$READLINE_LINE" != "$_iris_last_line" ]]; then
-      _iris_last_line="$READLINE_LINE"
-      printf 'IRIS_LINE:%%d:%%s\0' "$READLINE_POINT" "$READLINE_LINE" >&$IRIS_FD 2>/dev/null
-    fi
-  }
-
   _iris_precmd() {
     local iris_exit_code=$?
     printf 'IRIS_CWD:%%s\0' "$PWD" >&$IRIS_FD 2>/dev/null
@@ -153,16 +146,7 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
 
   trap '_iris_bash_cmd_start' DEBUG
   PROMPT_COMMAND="_iris_precmd${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
-  # binding the paste-start sequence itself would replace readline's
-  # bracketed-paste-begin, so a pasted newline would run the line. Report the
-  # line from a private sequence, then hand the paste to readline as usual.
-  # ble.sh reads pastes with its own editor and runs the first line of a
-  # multiline paste if anything is bound to the paste-start sequence.
-  if [[ -z "${BLE_VERSION-}" ]]; then
-    bind -x '"\e[9200~": _iris_send_line' 2>/dev/null
-    bind '"\e[9201~": bracketed-paste-begin' 2>/dev/null
-    bind '"\e[200~": "\e[9200~\e[9201~"' 2>/dev/null
-  fi
+  # leave \e[200~ to readline so pre-paste READLINE_LINE doesn't overwrite wrapper's naiveBuffer
 fi
 `)
 		case "fish":
