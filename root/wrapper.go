@@ -1591,6 +1591,31 @@ func runWrapper() {
 								drawAfterEcho(echoMarker(typedQuery), draw)
 								continue
 							}
+							if overlay.IsVisible() || historyPreviewOnly.Load() {
+								intercepted = true
+								historyPreviewOnly.Store(false)
+								userNavigated.Store(false)
+								renderMu.Lock()
+								if renderTimer != nil {
+									renderTimer.Stop()
+									renderTimer = nil
+								}
+								renderMu.Unlock()
+								deferredDrawMu.Lock()
+								deferredDraw = nil
+								if deferredDrawTimer != nil {
+									deferredDrawTimer.Stop()
+									deferredDrawTimer = nil
+								}
+								deferredDrawMu.Unlock()
+								echoMu.Lock()
+								echoWant = nil
+								echoSeen = echoSeen[:0]
+								echoMu.Unlock()
+								writeStdout([]byte(overlay.ClearAndDisable()))
+								disableGhostText.Store(true)
+								continue
+							}
 							historyPreviewOnly.Store(false)
 							userNavigated.Store(false)
 						}
