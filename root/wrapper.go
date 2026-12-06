@@ -205,6 +205,8 @@ func runWrapper() {
 
 	var naiveBuffer string
 	var lastSubmittedCommand string
+	var suppressRenderLine string
+	var suppressRenderUntil time.Time
 	cursorOffset := 0
 	var bufferMu sync.Mutex
 	var bufferSynced atomic.Bool
@@ -834,6 +836,23 @@ func runWrapper() {
 				continue
 			}
 
+			bufferMu.Lock()
+			if suppressRenderLine != "" {
+				if time.Now().After(suppressRenderUntil) {
+					suppressRenderLine = ""
+				} else if line == suppressRenderLine {
+					suppressRenderLine = ""
+					naiveBuffer = line
+					cursorOffset = offset
+					bufferMu.Unlock()
+					continue
+				} else {
+					bufferMu.Unlock()
+					continue
+				}
+			}
+			bufferMu.Unlock()
+
 			if line == "" {
 				bufferSynced.Store(true)
 				bufferMu.Lock()
@@ -1236,35 +1255,107 @@ func runWrapper() {
 				}
 
 				if matched, consumed := config.MatchKey(inputSlice[i:], config.Get().Keybindings.SelectSuggestion); matched && config.Get().Keybindings.SelectSuggestion != "" {
+					intercepted = true
+					selected := ""
 					if overlay.IsVisible() {
-						intercepted = true
-						selected := overlay.GetCurrentCmd()
-						if selected != "" {
-							activeModeMu.RLock()
-							currentMode := activeMode
-							activeModeMu.RUnlock()
-							if currentMode == "spec" {
-								s := strings.TrimSpace(selected)
-								if strings.HasSuffix(s, "/") || strings.HasSuffix(s, "\\") {
-									selected = s
-								} else {
-									selected = s + " "
-								}
+						selected = overlay.GetCurrentCmd()
+					}
+					if selected != "" {
+						activeModeMu.RLock()
+						currentMode := activeMode
+						activeModeMu.RUnlock()
+						if currentMode == "spec" {
+							s := strings.TrimSpace(selected)
+							if strings.HasSuffix(s, "/") || strings.HasSuffix(s, "\\") {
+								selected = s
+							} else {
+								selected = s + " "
 							}
-							bufferMu.Lock()
-							naiveBuffer = selected
-							replace := shell.ReplaceLine([]byte(selected), cursorOffset)
-							cursorOffset = 0
-							bufferMu.Unlock()
-							_, _ = ptmx.Write(replace)
+						}
+						isDir := strings.HasSuffix(selected, "/") || strings.HasSuffix(selected, "\\")
+						bufferMu.Lock()
+						naiveBuffer = selected
+						replace := shell.ReplaceLine([]byte(selected), cursorOffset)
+						cursorOffset = 0
+						if isDir {
+							suppressRenderLine = ""
+							suppressRenderUntil = time.Time{}
+						} else {
+							suppressRenderLine = selected
+							suppressRenderUntil = time.Now().Add(250 * time.Millisecond)
+						}
+						bufferMu.Unlock()
 
-							overlay.ClearGhostTextState()
-							userNavigated.Store(false)
-							writeStdout([]byte(overlay.Render()))
+						overlay.SetUserNavigated(false)
+						userNavigated.Store(false)
+						if isDir {
+							// clear the old menu before the shell rewrites the line so stale rows aren't left below
+							writeStdout([]byte(overlay.ClearAndDisable()))
+							_, _ = ptmx.Write(replace)
+							shouldOverlayDraw = true
+						} else {
+							renderMu.Lock()
+							if renderTimer != nil {
+								renderTimer.Stop()
+								renderTimer = nil
+							}
+							renderMu.Unlock()
+							writeStdout([]byte(overlay.ClearAndDisable()))
+							_, _ = ptmx.Write(replace)
 						}
 					}
-					// always consume the full binding atomically, even when the overlay is hidden
+					// always consume the full binding atomically so shell native tab completion doesn't fight iris
 					i += consumed - 1
+					continue
+				}
+
+				bufferMu.Lock()
+				suppressRenderLine = ""
+				suppressRenderUntil = time.Time{}
+				bufferMu.Unlock()
+
+				if matchedRight, navConsumed := config.MatchKey(inputSlice[i:], config.Get().Keybindings.NavigateRight); matchedRight && config.Get().Keybindings.NavigateRight != "" {
+					rawSeq := append([]byte(nil), inputSlice[i:i+navConsumed]...)
+					i += navConsumed - 1
+					intercepted = true
+					bufferMu.Lock()
+					isEmptyQuery := naiveBuffer == "" && (!overlay.IsVisible() || overlay.GetTypedQuery() == "")
+					bufferMu.Unlock()
+					if isEmptyQuery {
+						_, _ = ptmx.Write(rawSeq)
+						continue
+					}
+
+					bufferMu.Lock()
+					atEnd := (cursorOffset == 0)
+					ghostText := ""
+					if !disableGhostText.Load() {
+						ghostText = overlay.GetGhostText(naiveBuffer, atEnd)
+					}
+					bufferMu.Unlock()
+
+					if len(ghostText) > 0 {
+						bufferMu.Lock()
+						naiveBuffer += ghostText
+						cursorOffset = 0
+						bufferMu.Unlock()
+						overlay.ClearGhostTextState()
+						_, _ = ptmx.Write([]byte(ghostText))
+						shouldOverlayDraw = true
+						continue
+					}
+
+					bufferMu.Lock()
+					if naiveBuffer != "" || overlay.IsVisible() {
+						cursorOffset--
+						if cursorOffset < 0 {
+							cursorOffset = 0
+						}
+						shouldOverlayDraw = true
+						userNavigated.Store(false)
+					}
+					bufferMu.Unlock()
+					_, _ = ptmx.Write(rawSeq)
 					continue
 				}
 				if b == 0x0d || b == 0x0a { // enter
@@ -1440,7 +1531,7 @@ func runWrapper() {
 						shouldOverlayDraw = true
 						userNavigated.Store(false)
 						continue
-					} else if matchedRight, navConsumed := config.MatchKey(inputSlice[i:], config.Get().Keybindings.NavigateRight); matchedRight {
+					} else if matchedRight, navConsumed := config.MatchKey(inputSlice[i:], "right"); matchedRight {
 						rawSeq := append([]byte(nil), inputSlice[i:i+navConsumed]...)
 						i += navConsumed - 1
 						intercepted = true
@@ -1452,25 +1543,7 @@ func runWrapper() {
 							continue
 						}
 
-						bufferMu.Lock()
-						atEnd := (cursorOffset == 0)
-						ghostText := ""
-						if !disableGhostText.Load() {
-							ghostText = overlay.GetGhostText(naiveBuffer, atEnd)
-						}
-						bufferMu.Unlock()
-
-						if len(ghostText) > 0 {
-							bufferMu.Lock()
-							naiveBuffer += ghostText
-							cursorOffset = 0
-							bufferMu.Unlock()
-							overlay.ClearGhostTextState()
-							_, _ = ptmx.Write([]byte(ghostText))
-							shouldOverlayDraw = true
-							continue
-						}
-
+						writeStdout([]byte(overlay.HideGhostTextSync()))
 						bufferMu.Lock()
 						if naiveBuffer != "" || overlay.IsVisible() {
 							cursorOffset--
