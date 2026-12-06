@@ -1285,13 +1285,13 @@ func runWrapper() {
 							suppressRenderUntil = time.Now().Add(250 * time.Millisecond)
 						}
 						bufferMu.Unlock()
-						_, _ = ptmx.Write(replace)
 
 						overlay.SetUserNavigated(false)
 						userNavigated.Store(false)
 						if isDir {
-							overlay.ClearGhostTextState()
-							overlay.UpdateItems(nil)
+							// clear the old menu before the shell rewrites the line so stale rows aren't left below
+							writeStdout([]byte(overlay.ClearAndDisable()))
+							_, _ = ptmx.Write(replace)
 							shouldOverlayDraw = true
 						} else {
 							renderMu.Lock()
@@ -1301,6 +1301,7 @@ func runWrapper() {
 							}
 							renderMu.Unlock()
 							writeStdout([]byte(overlay.ClearAndDisable()))
+							_, _ = ptmx.Write(replace)
 						}
 					}
 					// always consume the full binding atomically so shell native tab completion doesn't fight iris
