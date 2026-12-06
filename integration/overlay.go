@@ -222,14 +222,6 @@ type Overlay struct {
 	ScreenLine string
 }
 
-// SetSelection updates the highlighted entry without claiming the shell has
-// redrawn its line yet.
-func (o *Overlay) SetSelection(q string) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.TypedQuery = q
-}
-
 // SetScreenLine records that the shell's line now holds q.
 func (o *Overlay) SetScreenLine(q string) {
 	o.mu.Lock()
@@ -439,11 +431,11 @@ func (o *Overlay) MoveCursor(dir string) (moved bool, selectedCmd string) {
 	return true, o.Items[o.Cursor].Cmd
 }
 
-func (o *Overlay) SetHistoryList(items []spec.Suggestion, startAtBottom bool) string {
+func (o *Overlay) SetHistoryList(items []spec.Suggestion, startAtBottom bool, typedQuery string) string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.TypedQuery = ""
-	o.ScreenLine = ""
+	o.TypedQuery = typedQuery
+	o.ScreenLine = typedQuery
 	o.UserNavigated = true
 	o.hasAnchor = false
 	o.Items = items
