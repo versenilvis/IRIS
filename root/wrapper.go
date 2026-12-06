@@ -241,7 +241,15 @@ func runWrapper() {
 	}
 
 	shell.Init(shellName)
-	adapter := shell.Current
+	adapter := shell.GetCurrent()
+
+	var activeShellMu sync.RWMutex
+	activeShellName := shellName
+	getShellName := func() string {
+		activeShellMu.RLock()
+		defer activeShellMu.RUnlock()
+		return activeShellName
+	}
 
 	ctx := context.Background()
 	c := exec.CommandContext(ctx, adapter.GetShellPath(), shellArgs(config.Get().Core.ShellLogin)...)
@@ -328,7 +336,7 @@ func runWrapper() {
 				exe, _ := os.Executable()
 				_ = os.Setenv("IRIS_RELOADED", "true")
 
-				innerShell := getActiveInnerShell(c.Process.Pid, shellName)
+				innerShell := getActiveInnerShell(c.Process.Pid, getShellName())
 				if innerShell != "" {
 					// to detect which is last shell (bash, zsh, fish)
 					_ = os.Setenv("IRIS_ACTIVE_SHELL", innerShell)
@@ -387,12 +395,32 @@ func runWrapper() {
 	pendingUpdate = startBackgroundUpdateCheck()
 	updatePrinted := false
 
-	shellPGID, err := unix.Getpgid(spec.ShellPID)
+	initialPGID, err := unix.Getpgid(spec.ShellPID)
 	if err != nil {
-		shellPGID = spec.ShellPID
+		initialPGID = spec.ShellPID
 	}
+	var shellPGID atomic.Int64
+	shellPGID.Store(int64(initialPGID))
 	var isCommandActive atomic.Bool
 	var isAltScreenActive atomic.Bool
+
+	switchActiveShell := func(newShell string, newPGID int) {
+		switched := false
+		activeShellMu.Lock()
+		if activeShellName != newShell {
+			activeShellName = newShell
+			switched = true
+		}
+		activeShellMu.Unlock()
+		if switched {
+			shell.Init(newShell)
+			spec.ActivateShellAliases(newShell)
+		}
+		if newPGID > 0 {
+			shellPGID.Store(int64(newPGID))
+		}
+		isCommandActive.Store(false)
+	}
 	var disableGhostText atomic.Bool
 	disableGhostText.Store(config.Get().UI.GhostText == config.GhostTextOff)
 	var renderOverlayFn atomic.Value // holds func()
@@ -514,20 +542,20 @@ func runWrapper() {
 		if isAltScreenActive.Load() {
 			return true
 		}
-		if isCommandActive.Load() {
-			// fall back to TIOCGPGRP to detect when shell returns to prompt
-			pgrp, pgrpErr := unix.IoctlGetInt(int(ptmx.Fd()), unix.TIOCGPGRP)
-			if pgrpErr == nil && pgrp == shellPGID {
+		activePGID := int(shellPGID.Load())
+		pgrp, pgrpErr := unix.IoctlGetInt(int(ptmx.Fd()), unix.TIOCGPGRP)
+		if pgrpErr == nil {
+			if pgrp == activePGID {
 				isCommandActive.Store(false)
+				return false
+			}
+			if fgShell, ok := detectForegroundShell(pgrp); ok {
+				switchActiveShell(fgShell, pgrp)
 				return false
 			}
 			return true
 		}
-		pgrp, err := unix.IoctlGetInt(int(ptmx.Fd()), unix.TIOCGPGRP)
-		if err != nil {
-			return false
-		}
-		return pgrp != shellPGID
+		return isCommandActive.Load()
 	}
 
 	var suggestionsEnabled atomic.Bool
@@ -720,6 +748,13 @@ func runWrapper() {
 		for scanner.Scan() {
 			query := scanner.Text()
 
+			if payload, ok := strings.CutPrefix(query, "IRIS_SHELL:"); ok {
+				if newShell, newPGID, valid := parseShellSwitch(payload); valid {
+					switchActiveShell(newShell, newPGID)
+				}
+				continue
+			}
+
 			if cwd, ok := strings.CutPrefix(query, "IRIS_CWD:"); ok {
 				spec.SetCWD(cwd)
 				syncProcessCWD(cwd)
@@ -730,15 +765,15 @@ func runWrapper() {
 			}
 
 			if payload, ok := strings.CutPrefix(query, "IRIS_ALIASES:"); ok {
-				if adapter != nil {
-					spec.SetLiveAliases(adapter.ParseLiveAliases(payload))
+				if curAdapter := shell.GetCurrent(); curAdapter != nil {
+					spec.SetLiveAliasesForShell(getShellName(), curAdapter.ParseLiveAliases(payload))
 				}
 				continue
 			}
 
 			if payload, ok := strings.CutPrefix(query, "IRIS_ABBRS:"); ok {
-				if parser, ok := adapter.(shell.LiveAbbrParser); ok {
-					spec.SetLiveAbbrs(parser.ParseLiveAbbrs(payload))
+				if parser, ok := shell.GetCurrent().(shell.LiveAbbrParser); ok {
+					spec.SetLiveAbbrsForShell(getShellName(), parser.ParseLiveAbbrs(payload))
 				}
 				continue
 			}
@@ -1496,7 +1531,7 @@ func runWrapper() {
 						_, _ = ptmx.Write(inputSlice[i : i+consumed])
 						i += consumed - 1
 						bufferMu.Lock()
-						cursorOffset = wordMotionOffset(shellName, naiveBuffer, cursorOffset, motion)
+						cursorOffset = wordMotionOffset(getShellName(), naiveBuffer, cursorOffset, motion)
 						hasLine := naiveBuffer != ""
 						bufferMu.Unlock()
 						if hasLine {

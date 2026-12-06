@@ -132,4 +132,7 @@ func TestBashHookSurvivesPromptCommandOverwrite(t *testing.T) {
 	if len(events) == 0 || events[len(events)-1] != "IRIS_CMD_STOP:1" {
 		t.Fatalf("expected final event to be IRIS_CMD_STOP:1, got %v (pty=%q)", events, ptyOut.String())
 	}
+	if !bytes.Contains(got, []byte("IRIS_SHELL:bash:")) {
+		t.Fatalf("expected IRIS_SHELL:bash report, got %q", got)
+	}
 }

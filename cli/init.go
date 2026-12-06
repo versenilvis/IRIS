@@ -60,6 +60,10 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
     print -u $IRIS_FD -N -r -- "IRIS_CWD:$PWD" 2>/dev/null
   }
 
+  _iris_send_shell() {
+    print -u $IRIS_FD -N -r -- "IRIS_SHELL:zsh:$$" 2>/dev/null
+  }
+
   _iris_send_aliases() {
     local a
     a="$(alias -L 2>/dev/null)"
@@ -71,6 +75,7 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
 
   _iris_precmd() {
     local iris_exit_code=$?
+    _iris_send_shell
     _iris_sync_cwd
     _iris_send_aliases
     print -u $IRIS_FD -N -r -- "IRIS_CMD_STOP:$iris_exit_code" 2>/dev/null
@@ -79,6 +84,8 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
   _iris_preexec() {
     print -u $IRIS_FD -N -r -- "IRIS_CMD_START" 2>/dev/null
   }
+
+  _iris_send_shell
 
   autoload -Uz add-zle-hook-widget
   autoload -Uz add-zsh-hook
@@ -183,17 +190,23 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
     printf 'IRIS_CMD_START\0' >&$IRIS_FD 2>/dev/null
   }
 
+  _iris_send_shell() {
+    printf 'IRIS_SHELL:bash:%%d\0' "$$" >&$IRIS_FD 2>/dev/null
+  }
+
   _iris_precmd() {
     local iris_exit_code=$?
     if (( _iris_exit_saved )); then
       iris_exit_code=$_iris_exit_code
       _iris_exit_saved=0
     fi
+    _iris_send_shell
     printf 'IRIS_CWD:%%s\0' "$PWD" >&$IRIS_FD 2>/dev/null
     _iris_send_aliases
     printf 'IRIS_CMD_STOP:%%d\0' "$iris_exit_code" >&$IRIS_FD 2>/dev/null
   }
 
+  _iris_send_shell
   trap '_iris_bash_cmd_start' DEBUG
   _iris_ensure_precmd
   # leave \e[200~ to readline so pre-paste READLINE_LINE doesn't overwrite wrapper's naiveBuffer
@@ -246,6 +259,7 @@ if set -q IRIS_PID; and set -q IRIS_FD
     end
 
     function _iris_fish_precmd --on-event fish_prompt
+        printf "IRIS_SHELL:fish:%%s\x00" "$fish_pid" >&$IRIS_FD 2>/dev/null
         printf "IRIS_CWD:%%s\x00" "$PWD" >&$IRIS_FD 2>/dev/null
 
         # fish abbr is builtin and faster, so we check it first
@@ -268,6 +282,7 @@ if set -q IRIS_PID; and set -q IRIS_FD
     function _iris_fish_preexec --on-event fish_preexec
         printf "IRIS_CMD_START\x00" >&$IRIS_FD 2>/dev/null
     end
+    printf "IRIS_SHELL:fish:%%s\x00" "$fish_pid" >&$IRIS_FD 2>/dev/null
 end
 `, disableFishAutosuggest)
 		}

@@ -56,9 +56,14 @@ type LiveAbbrParser interface {
 }
 
 // Current shell instance
-var Current Adapter
+var (
+	Current   Adapter
+	currentMu sync.RWMutex
+)
 
 func Init(name string) {
+	currentMu.Lock()
+	defer currentMu.Unlock()
 	switch name {
 	case "zsh":
 		Current = &ZshAdapter{}
@@ -67,6 +72,12 @@ func Init(name string) {
 	default:
 		Current = &BashAdapter{}
 	}
+}
+
+func GetCurrent() Adapter {
+	currentMu.RLock()
+	defer currentMu.RUnlock()
+	return Current
 }
 
 // BashAdapter implementation
