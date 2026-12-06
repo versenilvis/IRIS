@@ -133,19 +133,48 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
     fi
   }
 
+  _iris_exit_code=0
+
+  _iris_save_exit() {
+    _iris_exit_code=$?
+  }
+
+  _iris_ensure_precmd() {
+    if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a "* ]]; then
+      local last_idx=$(( ${#PROMPT_COMMAND[@]} - 1 ))
+      if (( ${#PROMPT_COMMAND[@]} == 0 )) || [[ "${PROMPT_COMMAND[0]-}" != "_iris_save_exit" ]] || [[ "${PROMPT_COMMAND[$last_idx]-}" != "_iris_precmd" ]]; then
+        local -a filtered=()
+        local item
+        for item in "${PROMPT_COMMAND[@]}"; do
+          [[ "$item" == "_iris_save_exit" || "$item" == "_iris_precmd" ]] && continue
+          filtered+=("$item")
+        done
+        PROMPT_COMMAND=("_iris_save_exit" "${filtered[@]}" "_iris_precmd")
+      fi
+    elif [[ "${PROMPT_COMMAND-}" != "_iris_save_exit;"* ]] || [[ "${PROMPT_COMMAND-}" != *"_iris_precmd" ]]; then
+      local pc="${PROMPT_COMMAND-}"
+      pc="${pc#_iris_save_exit;}"
+      pc="${pc%%;_iris_precmd}"
+      pc="${pc#_iris_precmd}"
+      PROMPT_COMMAND="_iris_save_exit${pc:+;$pc};_iris_precmd"
+    fi
+  }
+
   _iris_bash_cmd_start() {
+    _iris_ensure_precmd
     printf 'IRIS_CMD_START\0' >&$IRIS_FD 2>/dev/null
   }
 
   _iris_precmd() {
-    local iris_exit_code=$?
+    local iris_exit_code=$_iris_exit_code
+    _iris_exit_code=0
     printf 'IRIS_CWD:%%s\0' "$PWD" >&$IRIS_FD 2>/dev/null
     _iris_send_aliases
     printf 'IRIS_CMD_STOP:%%d\0' "$iris_exit_code" >&$IRIS_FD 2>/dev/null
   }
 
   trap '_iris_bash_cmd_start' DEBUG
-  PROMPT_COMMAND="_iris_precmd${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+  _iris_ensure_precmd
   # leave \e[200~ to readline so pre-paste READLINE_LINE doesn't overwrite wrapper's naiveBuffer
 fi
 `)
