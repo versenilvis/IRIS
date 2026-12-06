@@ -74,7 +74,7 @@ func TestBashHookKeepsBracketedPaste(t *testing.T) {
 	if readErr != nil {
 		t.Fatal(readErr)
 	}
-	if !bytes.Contains(got, []byte("IRIS_LINE:6:true; \x00")) {
-		t.Fatalf("the line was not reported at paste start, got %q", got)
+	if bytes.Contains(got, []byte("IRIS_LINE:")) {
+		t.Fatalf("bash hook must not send stale pre-paste IRIS_LINE on paste start, got %q", got)
 	}
 }
