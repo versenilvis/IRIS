@@ -47,7 +47,6 @@ func TestWalkingDeepIntoTheListKeepsTheBoxWhole(t *testing.T) {
 		"IRIS_UI_MAX_HEIGHT=6",
 		"HISTFILE="+filepath.Join(home, ".zsh_history"),
 	)
-	defer func() { _ = term.Close() }()
 
 	if err := term.Type("echo "); err != nil {
 		t.Fatal(err)
@@ -98,7 +97,6 @@ func TestShrinkingTheQueryLeavesNoFragment(t *testing.T) {
 		"IRIS_UI_MAX_HEIGHT=6",
 		"HISTFILE="+filepath.Join(home, ".zsh_history"),
 	)
-	defer func() { _ = term.Close() }()
 
 	if err := term.Type(prefix[:150]); err != nil {
 		t.Fatal(err)
@@ -150,7 +148,6 @@ func TestReloadDoesNotStrandTheBox(t *testing.T) {
 		"IRIS_UI_MAX_HEIGHT=6",
 		"HISTFILE="+filepath.Join(home, ".zsh_history"),
 	)
-	defer func() { _ = term.Close() }()
 
 	if err := term.Type("nvim ~/.config/"); err != nil {
 		t.Fatal(err)

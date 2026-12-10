@@ -44,7 +44,6 @@ func promptLine(t *testing.T, term *tuitest.Terminal) string {
 // the shell's, and the plain arrows afterwards did nothing at all.
 func TestArrowsStillWorkAfterCtrlArrow(t *testing.T) {
 	term := startIn(t, wordKeyHome(t))
-	defer func() { _ = term.Close() }()
 
 	if err := term.Type("echo hello world"); err != nil {
 		t.Fatal(err)
@@ -77,7 +76,6 @@ func TestArrowsStillWorkAfterCtrlArrow(t *testing.T) {
 
 func TestCtrlArrowComposesWithoutManglingTheLine(t *testing.T) {
 	term := startIn(t, wordKeyHome(t))
-	defer func() { _ = term.Close() }()
 
 	if err := term.Type("echo alpha beta"); err != nil {
 		t.Fatal(err)
@@ -117,7 +115,6 @@ func TestCtrlArrowKeepsTheMenuUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	term := startIn(t, home, "IRIS_CORE_MODE=history", "HISTFILE="+filepath.Join(home, ".zsh_history"))
-	defer func() { _ = term.Close() }()
 
 	if err := term.Type("echo hello"); err != nil {
 		t.Fatal(err)

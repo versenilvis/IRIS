@@ -62,7 +62,6 @@ func TestMaxWidthAcceptsColumnsAndPercentages(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.value, func(t *testing.T) {
 			term := startWithMaxWidth(t, c.value)
-			defer func() { _ = term.Close() }()
 			if got := boxWidth(t, term); got != c.want {
 				t.Errorf("max-width = %s drew a box %d columns wide; want %d\n%s", c.value, got, c.want, screen(term))
 			}

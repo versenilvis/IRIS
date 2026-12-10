@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -24,6 +25,17 @@ var (
 	irisBin   string
 	errBuild  error
 )
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if irisBin != "" {
+		if err := os.RemoveAll(filepath.Dir(irisBin)); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
 
 // binary builds iris once per run. The tests drive the real wrapper, so there
 // is no substitute for the actual binary.
@@ -75,7 +87,7 @@ func registerSourcesAsInputs(t *testing.T) {
 			}
 			return nil
 		}
-		if strings.HasSuffix(path, ".go") {
+		if strings.HasSuffix(path, ".go") || d.Name() == "go.mod" || d.Name() == "go.sum" {
 			_, _ = os.ReadFile(path)
 		}
 		return nil
@@ -108,9 +120,14 @@ func start(t *testing.T, extraEnv ...string) *tuitest.Terminal {
 
 func startIn(t *testing.T, home string, extraEnv ...string) *tuitest.Terminal {
 	t.Helper()
+	return startInShell(t, "zsh", home, extraEnv...)
+}
 
-	if _, err := exec.LookPath("zsh"); err != nil {
-		t.Skip("zsh not installed")
+func startInShell(t *testing.T, shell, home string, extraEnv ...string) *tuitest.Terminal {
+	t.Helper()
+	shellPath, err := exec.LookPath(shell)
+	if err != nil {
+		t.Skipf("%s not installed", shell)
 	}
 
 	bin := binary(t)
@@ -121,10 +138,12 @@ func startIn(t *testing.T, home string, extraEnv ...string) *tuitest.Terminal {
 	if prompt == "" {
 		prompt = "> "
 	}
-	// sourced last so a test can add its own bindkeys on top of the integration
-	zshrc := "PROMPT='" + prompt + "'\nRPROMPT=''\nunsetopt PROMPT_SP\neval \"$(" + bin + " init zsh)\"\n" +
-		"[[ -f $ZDOTDIR/.zshrc.extra ]] && source $ZDOTDIR/.zshrc.extra\n"
-	if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte(zshrc), 0o644); err != nil {
+	rc := "PS1='" + prompt + "'\neval \"$(" + bin + " init " + shell + ")\"\n"
+	if shell == "zsh" {
+		rc = "RPROMPT=''\nunsetopt PROMPT_SP\n" + rc +
+			"[[ -f $ZDOTDIR/.zshrc.extra ]] && source $ZDOTDIR/.zshrc.extra\n"
+	}
+	if err := os.WriteFile(filepath.Join(home, "."+shell+"rc"), []byte(rc), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -134,9 +153,10 @@ func startIn(t *testing.T, home string, extraEnv ...string) *tuitest.Terminal {
 		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
 		"XDG_DATA_HOME=" + filepath.Join(home, ".local/share"),
 		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
-		"SHELL=/bin/zsh",
-		"IRIS_ACTIVE_SHELL=zsh",
+		"SHELL=" + shellPath,
+		"IRIS_ACTIVE_SHELL=" + shell,
 		"PATH=" + os.Getenv("PATH"),
+		"IRIS_UPDATER_CHECK_ON_STARTUP=false",
 		"TERM=xterm-256color",
 	}
 	env = append(env, extraEnv...)
@@ -164,13 +184,4 @@ func screen(term *tuitest.Terminal) string {
 		lines = lines[:len(lines)-1]
 	}
 	return strings.Join(lines, "\n")
-}
-
-func TestIrisStartsAndShowsAPrompt(t *testing.T) {
-	term := start(t)
-	defer func() { _ = term.Close() }()
-
-	if got := screen(term); !strings.Contains(got, ">") {
-		t.Fatalf("no prompt on screen:\n%s", got)
-	}
 }

@@ -58,6 +58,7 @@ fi
 		"SHELL=/bin/zsh",
 		"IRIS_ACTIVE_SHELL=zsh",
 		"PATH=" + os.Getenv("PATH"),
+		"IRIS_UPDATER_CHECK_ON_STARTUP=false",
 		"TERM=xterm-256color",
 	}
 
@@ -66,7 +67,6 @@ fi
 		tuitest.WithEnv(env...),
 		tuitest.WithDir(home),
 	)
-	defer func() { _ = term.Close() }()
 
 	if err := term.WaitForText(">", 20*time.Second); err != nil {
 		t.Fatalf("iris never reached a prompt: %v\n%s", err, term.Snapshot())
@@ -106,13 +106,9 @@ func TestRealFnmWithIris(t *testing.T) {
 		t.Skip("zsh not installed")
 	}
 
-	fnmBin := "/tmp/fnm-bin/fnm"
-	if _, err := os.Stat(fnmBin); err != nil {
-		if path, errLook := exec.LookPath("fnm"); errLook == nil {
-			fnmBin = path
-		} else {
-			t.Skip("fnm binary not available")
-		}
+	fnmBin, err := exec.LookPath("fnm")
+	if err != nil {
+		t.Skip("fnm not installed")
 	}
 
 	home := t.TempDir()
@@ -145,6 +141,7 @@ eval "$(` + bin + ` init zsh)"
 		"SHELL=/bin/zsh",
 		"IRIS_ACTIVE_SHELL=zsh",
 		"PATH=" + os.Getenv("PATH"),
+		"IRIS_UPDATER_CHECK_ON_STARTUP=false",
 		"TERM=xterm-256color",
 	}
 
@@ -153,7 +150,6 @@ eval "$(` + bin + ` init zsh)"
 		tuitest.WithEnv(env...),
 		tuitest.WithDir(home),
 	)
-	defer func() { _ = term.Close() }()
 
 	if err := term.WaitForText(">", 20*time.Second); err != nil {
 		t.Fatalf("iris never reached a prompt: %v\n%s", err, term.Snapshot())
@@ -191,4 +187,3 @@ eval "$(` + bin + ` init zsh)"
 		t.Fatalf("expected exactly 1 fnm_multishells entry in PATH, got %d:\n%s", fnmCount, writtenPath)
 	}
 }
-

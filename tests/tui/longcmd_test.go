@@ -44,7 +44,6 @@ func TestLongCommandRendersIntact(t *testing.T) {
 		env = append(env, "IRIS_UI_GHOST_TEXT=0")
 	}
 	term := startIn(t, home, env...)
-	defer func() { _ = term.Close() }()
 
 	if err := term.Type("s"); err != nil {
 		t.Fatal(err)

@@ -45,7 +45,6 @@ func TestNavigatingOntoALongEntryKeepsTheBoxWhole(t *testing.T) {
 		"IRIS_UI_MAX_HEIGHT=5",
 		"HISTFILE="+filepath.Join(home, ".zsh_history"),
 	)
-	defer func() { _ = term.Close() }()
 
 	if err := term.Type("echo "); err != nil {
 		t.Fatal(err)
@@ -99,7 +98,6 @@ func TestBoxHoldsItsColumnWhileNavigating(t *testing.T) {
 		"IRIS_UI_MAX_HEIGHT=5",
 		"HISTFILE="+filepath.Join(home, ".zsh_history"),
 	)
-	defer func() { _ = term.Close() }()
 
 	if err := term.Type("nv"); err != nil {
 		t.Fatal(err)
@@ -151,7 +149,6 @@ func TestKittyKeyboardNavigation(t *testing.T) {
 		"IRIS_UI_MAX_HEIGHT=5",
 		"HISTFILE="+filepath.Join(home, ".zsh_history"),
 	)
-	defer func() { _ = term.Close() }()
 
 	if err := term.Type("nvim "); err != nil {
 		t.Fatal(err)
@@ -201,16 +198,15 @@ func startInFish(t *testing.T, home string, extraEnv ...string) *tuitest.Termina
 	}
 	bin := binary(t)
 	confDir := filepath.Join(home, ".config", "fish")
-	_ = os.MkdirAll(confDir, 0o755)
-	fishrc := "set -g fish_greeting ''\nset -g fish_man_page_completion_suppress 1\nfunction fish_prompt\n    echo '> '\nend\neval (" + bin + " init fish | string collect)\n"
+	if err := os.MkdirAll(confDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fishrc := "set -g fish_greeting ''\nfunction fish_prompt\n    echo '> '\nend\neval (" + bin + " init fish | string collect)\n"
 	if err := os.WriteFile(filepath.Join(confDir, "config.fish"), []byte(fishrc), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	cacheDir, _ := os.MkdirTemp("", "fish-cache-*")
-	t.Cleanup(func() {
-		_ = os.RemoveAll(cacheDir)
-	})
+	cacheDir := t.TempDir()
 
 	env := []string{
 		"HOME=" + home,
@@ -219,7 +215,9 @@ func startInFish(t *testing.T, home string, extraEnv ...string) *tuitest.Termina
 		"XDG_CACHE_HOME=" + cacheDir,
 		"SHELL=/usr/bin/fish",
 		"IRIS_ACTIVE_SHELL=fish",
+		"FISH_UNIT_TESTS_RUNNING=1", // Prevent detached man page completion generation.
 		"PATH=" + os.Getenv("PATH"),
+		"IRIS_UPDATER_CHECK_ON_STARTUP=false",
 		"TERM=xterm-ghostty",
 	}
 	env = append(env, extraEnv...)
@@ -248,11 +246,6 @@ func TestFishNavigationWithKittyKeys(t *testing.T) {
 		"IRIS_CORE_MODE=spec",
 		"IRIS_UI_MAX_HEIGHT=5",
 	)
-	defer func() {
-		_ = term.SendKeys("\x03exit\n")
-		time.Sleep(100 * time.Millisecond)
-		_ = term.Close()
-	}()
 
 	if err := term.Type("git "); err != nil {
 		t.Fatal(err)
@@ -296,7 +289,6 @@ func TestNavDownAndTabSpecMode(t *testing.T) {
 		"IRIS_CORE_MODE=spec",
 		"IRIS_UI_MAX_HEIGHT=5",
 	)
-	defer func() { _ = term.Close() }()
 
 	if err := term.Type("lsof "); err != nil {
 		t.Fatal(err)
@@ -444,7 +436,6 @@ func TestEnvVarTabTailQuoteAndBrace(t *testing.T) {
 		"IRIS_CORE_MODE=spec",
 		"IRIS_UI_MAX_HEIGHT=5",
 	)
-	defer func() { _ = term.Close() }()
 
 	// define an unexported shell variable inside the live session
 	if err := term.Type("IRIS_DEMO_TOK=secret123\r"); err != nil {
@@ -521,7 +512,6 @@ func TestMultilineCurlSessionVarInRealShell(t *testing.T) {
 		"IRIS_CORE_MODE=spec",
 		"IRIS_UI_MAX_HEIGHT=5",
 	)
-	defer func() { _ = term.Close() }()
 
 	// mimic the 3-line assignment from user's screenshot (using echo subshell so no server needed)
 	if err := term.Type("IRIS_SCREENSHOT_TOK=$(echo \\\r"); err != nil {

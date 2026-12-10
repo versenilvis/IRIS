@@ -31,7 +31,6 @@ func ghostHome(t *testing.T) string {
 func TestGhostTextStaysOffWhenTheCursorIsMidLine(t *testing.T) {
 	home := ghostHome(t)
 	term := startIn(t, home, "IRIS_CORE_MODE=history", "HISTFILE="+filepath.Join(home, ".zsh_history"))
-	defer func() { _ = term.Close() }()
 
 	if err := term.Type("nvim ~/.con"); err != nil {
 		t.Fatal(err)
@@ -65,7 +64,6 @@ func TestGhostTextStaysOffWhenTheCursorIsMidLine(t *testing.T) {
 func TestMovingTheCursorLeavesNoGhostBehind(t *testing.T) {
 	home := ghostHome(t)
 	term := startIn(t, home, "IRIS_CORE_MODE=history", "HISTFILE="+filepath.Join(home, ".zsh_history"))
-	defer func() { _ = term.Close() }()
 
 	if err := term.Type("nvim ~/.c"); err != nil {
 		t.Fatal(err)

@@ -22,7 +22,6 @@ func TestMovingToTheStartOfTheLineKeepsTheMenu(t *testing.T) {
 				t.Fatal(err)
 			}
 			term := startIn(t, home, "HISTFILE="+filepath.Join(home, ".zsh_history"))
-			defer func() { _ = term.Close() }()
 
 			if err := term.Type("git com"); err != nil {
 				t.Fatal(err)
@@ -61,7 +60,6 @@ func TestHoldingLeftKeepsTheMenuOnScreen(t *testing.T) {
 		t.Fatal(err)
 	}
 	term := startIn(t, home, "HISTFILE="+filepath.Join(home, ".zsh_history"))
-	defer func() { _ = term.Close() }()
 
 	if err := term.Type("git com"); err != nil {
 		t.Fatal(err)
