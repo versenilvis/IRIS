@@ -55,7 +55,7 @@ func init() {
 			{Name: "-f", Description: "full format"},
 			{Name: "-u", Description: "by user"},
 			{Name: "aux", Description: "all + user + x"},
-			{Name: "-o", Description: "custom format"},
+			{Name: "-o", Description: "custom format", MachineOutput: true},
 			{Name: "--pid", Description: "filter by PID"},
 			{Name: "--sort", Description: "sort by field"},
 		},
@@ -70,6 +70,8 @@ func init() {
 			{Name: "-15", Description: "SIGTERM (graceful)"},
 			{Name: "-2", Description: "SIGINT"},
 			{Name: "-HUP", Description: "SIGHUP (reload)"},
+			{Name: "-INT", Description: "SIGINT (interrupt)"},
+			{Name: "-s", Description: "signal name or number", TakesArg: true, Choices: []string{"KILL", "TERM", "HUP", "INT", "QUIT", "STOP", "CONT"}},
 			{Name: "-l", Description: "list signal names"},
 		},
 	})

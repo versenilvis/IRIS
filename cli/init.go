@@ -241,9 +241,13 @@ if status is-interactive; and test -t 0; and not set -q IRIS_PID; and not set -q
     exec iris
 end
 
-# a nested shell on the same tty inherits IRIS_FD but not the descriptor
-if set -q IRIS_FD; and test -d /dev/fd; and not test -e /dev/fd/$IRIS_FD
-    set -e IRIS_PID IRIS_IS_CHILD IRIS_FD IRIS_TTY
+# Fish can reuse a stale descriptor number for an internal handle.
+if set -q IRIS_FD
+    if test -d /proc/self/fd; and not test -p /proc/self/fd/$IRIS_FD
+        set -e IRIS_PID IRIS_IS_CHILD IRIS_FD IRIS_TTY
+    else if test -d /dev/fd; and not test -e /dev/fd/$IRIS_FD
+        set -e IRIS_PID IRIS_IS_CHILD IRIS_FD IRIS_TTY
+    end
 end
 
 # Iris Autocomplete Hook

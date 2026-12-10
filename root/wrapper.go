@@ -202,9 +202,20 @@ func echoMarker(text string) []byte {
 // coordinates between the shell process and the suggestion overlay
 func runWrapper() {
 	restoreStdoutTTY()
+	spec.LoadSessionVarsFromEnv()
+	go func() {
+		if hist, err := integration.SearchHistory("", nil); err == nil && len(hist) > 0 {
+			cmds := make([]string, len(hist))
+			for i, h := range hist {
+				cmds[i] = h.Cmd
+			}
+			spec.SeedHistoryVarCounts(cmds)
+		}
+	}()
 
 	var naiveBuffer string
 	var lastSubmittedCommand string
+	var pendingMultiline string
 	var suppressRenderLine string
 	var suppressRenderUntil time.Time
 	cursorOffset := 0
@@ -383,6 +394,11 @@ func runWrapper() {
 					}
 				} else {
 					execArgs = os.Args
+				}
+				if sv := spec.ExportSessionVarsEnv(); sv != "" {
+					_ = os.Setenv("IRIS_SESSION_VARS", sv)
+				} else {
+					_ = os.Unsetenv("IRIS_SESSION_VARS")
 				}
 				_ = syscall.Exec(exe, execArgs, os.Environ())
 			}
@@ -584,8 +600,9 @@ func runWrapper() {
 			activeModeMu.RUnlock()
 			var toWrite []byte
 			if isHistMode && selectedCmd != "" {
-				naiveBuffer = selectedCmd
-				toWrite = shell.ReplaceLine([]byte(selectedCmd), cursorOffset)
+				safeSelected := sanitizePTYText(selectedCmd)
+				naiveBuffer = safeSelected
+				toWrite = shell.ReplaceLine([]byte(safeSelected), cursorOffset)
 				cursorOffset = 0
 			}
 			bufCopy := naiveBuffer
@@ -805,8 +822,13 @@ func runWrapper() {
 				bufferMu.Lock()
 				cmdToRecord := lastSubmittedCommand
 				lastSubmittedCommand = ""
+				pendingMultiline = ""
 				bufferMu.Unlock()
 				if cmdToRecord != "" {
+					if exitCode != 130 {
+						spec.ApplySessionEnvFromCommand(cmdToRecord)
+					}
+					spec.RecordUsedVarsFromCommand(cmdToRecord)
 					cwd := spec.GetCWD()
 					prevSkeleton, prevCwd := getPrevRecordedInfo()
 					currSkeleton := scoring.ExtractSkeleton(cmdToRecord)
@@ -872,7 +894,7 @@ func runWrapper() {
 			if suppressRenderLine != "" {
 				if time.Now().After(suppressRenderUntil) {
 					suppressRenderLine = ""
-				} else if line == suppressRenderLine {
+				} else if line == suppressRenderLine && offset == cursorOffset {
 					suppressRenderLine = ""
 					naiveBuffer = line
 					cursorOffset = offset
@@ -960,7 +982,9 @@ func runWrapper() {
 		// against the prefix: searching the prefix alone re-ranks on every
 		// keystroke and makes the ghost text flip around behind the cursor
 		queryForSearch := bufCopy
+		var tail string
 		if offsetCopy > 0 && offsetCopy <= len(runes) {
+			tail = string(runes[len(runes)-offsetCopy:])
 			bufCopy = string(runes[:len(runes)-offsetCopy])
 		}
 
@@ -1043,11 +1067,26 @@ func runWrapper() {
 				SetCurrentAISuggestion(nil)
 				return
 			}
-			logger.Debugf("Render query: '%s', mode: %s", queryForSearch, modeCopy)
-			results := MergeResults(queryForSearch, modeCopy)
+			searchQuery := queryForSearch
+			if modeCopy == "spec" && offsetCopy > 0 {
+				searchQuery = bufCopy
+			}
+			logger.Debugf("Render query: '%s', mode: %s", searchQuery, modeCopy)
+			results := MergeResults(searchQuery, modeCopy)
+			if len(results) == 0 && offsetCopy > 0 && searchQuery != bufCopy {
+				results = MergeResults(bufCopy, modeCopy)
+			}
 			logger.Debugf("Render results found: %d", len(results))
 
-			if len(results) == 0 || (len(results) == 1 && strings.TrimSpace(results[0].Cmd) == strings.TrimSpace(bufCopy) && !strings.HasSuffix(bufCopy, " ")) {
+			if offsetCopy > 0 && tail != "" && modeCopy == "spec" {
+				for i := range results {
+					if !strings.HasSuffix(results[i].Cmd, tail) {
+						results[i].Cmd += tail
+					}
+				}
+			}
+
+			if len(results) == 0 || (len(results) == 1 && strings.TrimSpace(results[0].Cmd) == strings.TrimSpace(queryForSearch) && !strings.HasSuffix(bufCopy, " ")) {
 				b.WriteString(overlay.HideMenu(queryForSearch))
 				writeStdout([]byte(b.String()))
 				return
@@ -1056,7 +1095,10 @@ func runWrapper() {
 			if overlay.IsVisible() {
 				b.WriteString(overlay.Clear())
 			}
-			overlay.SetQueryAndItems(queryForSearch, results)
+			overlay.SetQueryAndItems(bufCopy, results)
+			if offsetCopy > 0 {
+				overlay.SetScreenLine(queryForSearch)
+			}
 		} else {
 			if overlay.IsVisible() {
 				b.WriteString(overlay.Clear())
@@ -1174,8 +1216,9 @@ func runWrapper() {
 					activeModeMu.Unlock()
 					if userNavigated.Load() {
 						bufferMu.Lock()
-						naiveBuffer = overlay.GetTypedQuery()
-						replace := shell.ReplaceLine([]byte(overlay.GetTypedQuery()), cursorOffset)
+						safeQuery := sanitizePTYText(overlay.GetTypedQuery())
+						naiveBuffer = safeQuery
+						replace := shell.ReplaceLine([]byte(safeQuery), cursorOffset)
 						cursorOffset = 0
 						bufferMu.Unlock()
 						_, _ = ptmx.Write(replace)
@@ -1294,29 +1337,27 @@ func runWrapper() {
 					if overlay.IsVisible() {
 						suggestion = overlay.GetCurrentSuggestion()
 					}
-					if selected := suggestion.Cmd; selected != "" {
+					if suggestion.Cmd != "" {
 						activeModeMu.RLock()
 						currentMode := activeMode
 						activeModeMu.RUnlock()
-						if currentMode == "spec" {
-							s := strings.TrimSpace(selected)
-							if strings.HasSuffix(s, "/") || strings.HasSuffix(s, "\\") {
-								selected = s
-							} else {
-								selected = s + " "
-							}
-						}
-						isDir := strings.HasSuffix(selected, "/") || strings.HasSuffix(selected, "\\")
-						refresh := isDir || (currentMode == "spec" && !suggestion.IsFile)
+
 						bufferMu.Lock()
-						naiveBuffer = selected
-						replace := shell.ReplaceLine([]byte(selected), cursorOffset)
-						cursorOffset = 0
+						newBuffer, newOffset, tail := applyTabCompletion(naiveBuffer, cursorOffset, suggestion, currentMode)
+						body := strings.TrimSuffix(newBuffer, tail)
+						isDir := strings.HasSuffix(body, "/") || strings.HasSuffix(body, "\\")
+						refresh := isDir || (currentMode == "spec" && !suggestion.IsFile)
+						naiveBuffer = newBuffer
+						replace := shell.ReplaceLine([]byte(newBuffer), cursorOffset)
+						for range newOffset {
+							replace = append(replace, 0x1b, '[', 'D')
+						}
+						cursorOffset = newOffset
 						if isDir {
 							suppressRenderLine = ""
 							suppressRenderUntil = time.Time{}
 						} else {
-							suppressRenderLine = selected
+							suppressRenderLine = newBuffer
 							suppressRenderUntil = time.Now().Add(250 * time.Millisecond)
 						}
 						bufferMu.Unlock()
@@ -1432,6 +1473,7 @@ func runWrapper() {
 						bufferMu.Lock()
 						offset := cursorOffset
 						bufferMu.Unlock()
+						selectedCmd = sanitizePTYText(selectedCmd)
 						// update the line first
 						_, _ = ptmx.Write(shell.ReplaceLine([]byte(selectedCmd), offset))
 						cmdToSubmit = selectedCmd
@@ -1463,17 +1505,32 @@ func runWrapper() {
 						continue
 					}
 
-					integration.RecordSessionCommand(cmdToSubmit)
 					bufferSynced.Store(true)
 					bufferMu.Lock()
-					lastSubmittedCommand = strings.TrimSpace(cmdToSubmit)
+					fullCmd := joinMultilineCommand(pendingMultiline, cmdToSubmit)
+					needsMore := spec.NeedsLineContinuation(fullCmd)
+					if needsMore {
+						pendingMultiline = fullCmd
+						lastSubmittedCommand = ""
+					} else {
+						pendingMultiline = ""
+						lastSubmittedCommand = strings.TrimSpace(fullCmd)
+					}
 					naiveBuffer = ""
 					cursorOffset = 0
 					bufferMu.Unlock()
+
+					if !needsMore {
+						integration.RecordSessionCommand(fullCmd)
+						if inBracketedPaste {
+							spec.ApplySessionEnvFromCommand(fullCmd)
+							spec.RecordUsedVarsFromCommand(fullCmd)
+						}
+						isCommandActive.Store(true)
+					}
 					activeModeMu.Lock()
 					activeMode = loadMode()
 					activeModeMu.Unlock()
-					isCommandActive.Store(true)
 					_, _ = ptmx.Write([]byte{b}) // forward enter to terminal
 					disableGhostText.Store(config.Get().UI.GhostText == config.GhostTextOff)
 					shouldOverlayDraw = false
@@ -1692,6 +1749,10 @@ func runWrapper() {
 					bufferMu.Lock()
 					naiveBuffer = ""
 					cursorOffset = 0
+					if b == 0x03 {
+						pendingMultiline = ""
+						lastSubmittedCommand = ""
+					}
 					bufferMu.Unlock()
 					activeModeMu.Lock()
 					activeMode = loadMode()

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -21,16 +22,16 @@ var (
 	sessionHistory   []string
 	sessionHistoryMu sync.Mutex
 
-	historyCache  []string
-	idMapCache    map[string]int
+	historyCache   []string
+	idMapCache     map[string]int
 	sourceMapCache map[string]string
-	searcherCache *fuzzy.Searcher
-	mu            sync.Mutex
-	lastModTime   int64
-	lastHistFile  string
+	searcherCache  *fuzzy.Searcher
+	mu             sync.Mutex
+	lastModTime    int64
+	lastHistFile   string
 
-	atuinCmds    []string
-	atuinLastMod int64
+	atuinCmds     []string
+	atuinLastMod  int64
 	lastAtuinMode int = -1
 )
 
@@ -261,8 +262,8 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 		currentID := len(sessionHistory) + len(allCmds)
 
 		sessionHistoryMu.Lock()
-		for i := len(sessionHistory) - 1; i >= 0; i-- {
-			cmd := sessionHistory[i]
+		for _, cmd := range slices.Backward(sessionHistory) {
+
 			if !seen[cmd] {
 				historyCache = append(historyCache, cmd)
 				seen[cmd] = true
@@ -277,8 +278,8 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 		}
 		sessionHistoryMu.Unlock()
 
-		for i := len(allCmds) - 1; i >= 0; i-- {
-			cmd := allCmds[i]
+		for _, cmd := range slices.Backward(allCmds) {
+
 			if !seen[cmd] {
 				historyCache = append(historyCache, cmd)
 				seen[cmd] = true
@@ -302,8 +303,8 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 		for i := range limit {
 			cmd := historyCache[i]
 			results = append(results, HistResult{
-				ID:  idMapCache[cmd],
-				Cmd: cmd,
+				ID:     idMapCache[cmd],
+				Cmd:    cmd,
 				Source: sourceMapCache[cmd],
 			})
 		}

@@ -95,6 +95,39 @@ func TestFileGenerator(t *testing.T) {
 	})
 }
 
+func TestFileGeneratorMatchesCompoundSuffix(t *testing.T) {
+	dir := t.TempDir()
+	SetCWD(dir)
+	t.Cleanup(func() { SetCWD("") })
+	if err := os.Mkdir(filepath.Join(dir, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"example.pkg.tar.zst", "nested/other.PKG.TAR.ZST", "unrelated.zst"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	results := FileGenerator(".pkg.tar.zst")(nil, "", "")
+	if len(results) != 2 || results[0].Cmd != "example.pkg.tar.zst" || results[1].Cmd != "nested/other.PKG.TAR.ZST" {
+		t.Fatalf("unexpected package paths: %+v", results)
+	}
+}
+
+func TestFileGeneratorFiltersExtensionlessFiles(t *testing.T) {
+	dir := t.TempDir()
+	SetCWD(dir)
+	t.Cleanup(func() { SetCWD("") })
+	for _, name := range []string{"id_ed25519", "id_rsa.pem", "id_rsa.pub"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	results := FileGenerator(".pem", "")(nil, "", "")
+	if len(results) != 2 || results[0].Cmd != "id_ed25519" || results[1].Cmd != "id_rsa.pem" {
+		t.Fatalf("unexpected identity files: %+v", results)
+	}
+}
+
 func TestGetCWDUsesShellReportedDirectory(t *testing.T) {
 	launcherDir := t.TempDir()
 	shellDir := t.TempDir()

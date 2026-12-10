@@ -51,6 +51,9 @@ type UserOptionJSON struct {
 	Aliases     []string `json:"aliases,omitempty"`
 	Description string   `json:"description,omitempty"`
 	Priority    int      `json:"priority,omitempty"`
+	TakesArg    bool     `json:"takes_arg,omitempty"`
+	ArgName     string   `json:"arg_name,omitempty"`
+	Choices     []string `json:"choices,omitempty"`
 }
 
 func CleanJSONC(data []byte) []byte {
@@ -227,6 +230,9 @@ func convertUserSubcommand(raw *UserSubcommandJSON) Subcommand {
 			Name:        o.Name,
 			Description: o.Description,
 			Priority:    o.Priority,
+			TakesArg:    o.TakesArg,
+			ArgName:     o.ArgName,
+			Choices:     o.Choices,
 		})
 		for _, a := range o.Aliases {
 			if a != "" {
@@ -234,6 +240,9 @@ func convertUserSubcommand(raw *UserSubcommandJSON) Subcommand {
 					Name:        a,
 					Description: o.Description,
 					Priority:    o.Priority,
+					TakesArg:    o.TakesArg,
+					ArgName:     o.ArgName,
+					Choices:     o.Choices,
 				})
 			}
 		}
@@ -258,6 +267,9 @@ func convertUserSpec(raw *UserSpecJSON) *Spec {
 			Name:        o.Name,
 			Description: o.Description,
 			Priority:    o.Priority,
+			TakesArg:    o.TakesArg,
+			ArgName:     o.ArgName,
+			Choices:     o.Choices,
 		})
 		for _, a := range o.Aliases {
 			if a != "" {
@@ -265,6 +277,9 @@ func convertUserSpec(raw *UserSpecJSON) *Spec {
 					Name:        a,
 					Description: o.Description,
 					Priority:    o.Priority,
+					TakesArg:    o.TakesArg,
+					ArgName:     o.ArgName,
+					Choices:     o.Choices,
 				})
 			}
 		}

@@ -29,7 +29,7 @@ func init() {
 			{Name: "-F", Description: "field separator"},
 			{Name: "-v", Description: "assign variable"},
 			{Name: "-f", Description: "read program from file"},
-			{Name: "-i", Description: "in-place edit"},
+			{Name: "-i", Description: "in-place edit", OptionalArg: true, AllowAttached: true, Choices: []string{".bak"}},
 			{Name: "--sandbox", Description: "sandbox mode"},
 			{Name: "--profile", Description: "profiling output"},
 		},
@@ -43,7 +43,7 @@ func init() {
 		Options: []spec.Option{
 			{Name: "-e", Description: "add expression"},
 			{Name: "-f", Description: "read script from file"},
-			{Name: "-i", Description: "in-place edit"},
+			{Name: "-i", Description: "in-place edit", OptionalArg: true, AllowAttached: true, Choices: []string{".bak"}},
 			{Name: "-n", Description: "suppress default output"},
 			{Name: "-E", Description: "extended regex"},
 			{Name: "-r", Description: "extended regex (GNU)"},

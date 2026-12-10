@@ -64,13 +64,23 @@ func GetCWD() string {
 // NOTE: it will skip hidden file start with dot prefix unless configured otherwise
 func FileGenerator(filters ...string) GeneratorFunc {
 	dirOnly := false
-	filterSet := make(map[string]bool)
+	var suffixes []string
 	for _, f := range filters {
 		if f == "/" {
 			dirOnly = true
 			continue
 		}
-		filterSet[strings.ToLower(f)] = true
+		suffixes = append(suffixes, strings.ToLower(f))
+	}
+	matchesSuffix := func(name string) bool {
+		name = strings.ToLower(name)
+		for _, suffix := range suffixes {
+			if suffix == "" && filepath.Ext(name) == "" || suffix == name ||
+				strings.HasPrefix(suffix, ".") && strings.HasSuffix(name, suffix) {
+				return true
+			}
+		}
+		return len(suffixes) == 0
 	}
 
 	return func(tokens []string, prefix string, partial string) []Suggestion {
@@ -81,7 +91,13 @@ func FileGenerator(filters ...string) GeneratorFunc {
 		// check if the partial string contains path separators
 		if i := strings.LastIndexAny(partial, "/\\"); i != -1 {
 			pathDir := partial[:i+1]
-			if filepath.IsAbs(pathDir) || strings.HasPrefix(pathDir, "~") {
+			resolvedDir, hasVar, varOK := resolveVarPathDir(pathDir)
+			if hasVar {
+				if !varOK {
+					return nil
+				}
+				dir = resolvedDir
+			} else if filepath.IsAbs(pathDir) || strings.HasPrefix(pathDir, "~") {
 				if strings.HasPrefix(pathDir, "~") {
 					home, _ := os.UserHomeDir()
 					pathDir = filepath.Join(home, pathDir[1:])
@@ -91,6 +107,9 @@ func FileGenerator(filters ...string) GeneratorFunc {
 				dir = filepath.Join(base, pathDir)
 			}
 			filePrefix = partial[i+1:]
+		} else if strings.HasPrefix(partial, "$") {
+			// incomplete var without slash is handled by inline env completion, not local files
+			return nil
 		}
 
 		entries, err := os.ReadDir(dir)
@@ -137,11 +156,12 @@ func FileGenerator(filters ...string) GeneratorFunc {
 			}
 
 			if isDir {
-				if dirOnly || len(filterSet) == 0 {
+				if dirOnly || len(suffixes) == 0 {
 					results = append(results, Suggestion{
 						Cmd:      fullPath + "/",
 						Desc:     "directory",
 						Priority: 50,
+						NoSpace:  true,
 					})
 				} else {
 					// scan only 1 level deeper if there is a filter
@@ -161,8 +181,7 @@ func FileGenerator(filters ...string) GeneratorFunc {
 							if strings.HasPrefix(subName, ".") {
 								continue
 							}
-							ext := strings.ToLower(filepath.Ext(subName))
-							if filterSet[ext] {
+							if matchesSuffix(subName) {
 								results = append(results, Suggestion{
 									Cmd:      fullPath + "/" + subName,
 									Desc:     "file",
@@ -181,11 +200,8 @@ func FileGenerator(filters ...string) GeneratorFunc {
 			}
 
 			// if filters are set, only show matching extensions
-			if len(filterSet) > 0 {
-				ext := strings.ToLower(filepath.Ext(name))
-				if !filterSet[ext] {
-					continue
-				}
+			if !matchesSuffix(name) {
+				continue
 			}
 			desc := "file"
 			if ext := strings.ToLower(filepath.Ext(name)); ext != "" {
@@ -205,4 +221,48 @@ func FileGenerator(filters ...string) GeneratorFunc {
 
 		return results
 	}
+}
+
+func resolveVarPathDir(pathDir string) (string, bool, bool) {
+	if !strings.HasPrefix(pathDir, "$") {
+		return "", false, false
+	}
+
+	var varName, rest string
+	if strings.HasPrefix(pathDir, "${") {
+		end := strings.IndexByte(pathDir[2:], '}')
+		if end <= 0 {
+			return "", true, false
+		}
+		varName = pathDir[2 : 2+end]
+		rest = pathDir[2+end+1:]
+	} else {
+		i := 1
+		for i < len(pathDir) && isIdentPart(pathDir[i]) {
+			i++
+		}
+		if i == 1 {
+			return "", true, false
+		}
+		varName = pathDir[1:i]
+		rest = pathDir[i:]
+	}
+
+	if !isEnvAssign(varName + "=") {
+		return "", true, false
+	}
+
+	val, ok := LookupPathEnv(varName)
+	if !ok || val == "" {
+		return "", true, false
+	}
+	if strings.HasPrefix(val, "~") {
+		home, _ := os.UserHomeDir()
+		if val == "~" {
+			val = home
+		} else if strings.HasPrefix(val, "~/") {
+			val = filepath.Join(home, val[2:])
+		}
+	}
+	return filepath.Join(val, rest), true, true
 }

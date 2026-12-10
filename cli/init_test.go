@@ -129,11 +129,14 @@ func TestMigrateFishEvalCmd(t *testing.T) {
 }
 
 func TestInheritedIrisFD(t *testing.T) {
-	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	reader, writer, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = null.Close() })
+	t.Cleanup(func() {
+		_ = reader.Close()
+		_ = writer.Close()
+	})
 	shells := []struct{ name, args, body string }{
 		{"bash", "--noprofile --norc -c", "export IRIS_PID=99999 IRIS_FD=13 IRIS_IS_CHILD=1 IRIS_TTY=$(tty 2>/dev/null); eval \"$IRIS_INIT\"; if declare -F _iris_precmd >/dev/null; then echo HOOK; fi; if [ -n \"${IRIS_IS_CHILD-}\" ]; then echo CHILD; fi; ${PROMPT_COMMAND-}"},
 		{"zsh", "-f -c", "export IRIS_PID=99999 IRIS_FD=13 IRIS_IS_CHILD=1 IRIS_TTY=$(tty 2>/dev/null); eval \"$IRIS_INIT\"; if whence -w _iris_precmd >/dev/null 2>&1; then echo HOOK; fi; if [ -n \"${IRIS_IS_CHILD-}\" ]; then echo CHILD; fi"},
@@ -156,7 +159,7 @@ func TestInheritedIrisFD(t *testing.T) {
 				cmd.Env = append(os.Environ(), "IRIS_INIT="+init)
 				if open {
 					cmd.ExtraFiles = make([]*os.File, 11)
-					cmd.ExtraFiles[10] = null // fd 13, same slot as root/wrapper.go
+					cmd.ExtraFiles[10] = writer // fd 13, same slot as root/wrapper.go
 				}
 				out, runErr := cmd.CombinedOutput()
 				text := string(out)
