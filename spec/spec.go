@@ -47,6 +47,7 @@ type Suggestion struct {
 	Source     string // "history", "spec", "ai"
 	Confidence int    // 0-100
 	Priority   int    // static author priority
+	IsFile     bool
 }
 
 var Registry = map[string]*Spec{}

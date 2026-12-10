@@ -167,6 +167,7 @@ func FileGenerator(filters ...string) GeneratorFunc {
 									Cmd:      fullPath + "/" + subName,
 									Desc:     "file",
 									Priority: 50,
+									IsFile:   true,
 								})
 							}
 						}
@@ -194,6 +195,7 @@ func FileGenerator(filters ...string) GeneratorFunc {
 				Cmd:      fullPath,
 				Desc:     desc,
 				Priority: 50,
+				IsFile:   true,
 			})
 		}
 
