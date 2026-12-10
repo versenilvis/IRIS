@@ -306,12 +306,16 @@ func (o *Overlay) SetTypedQuery(q string) {
 }
 
 func (o *Overlay) GetCurrentCmd() string {
+	return o.GetCurrentSuggestion().Cmd
+}
+
+func (o *Overlay) GetCurrentSuggestion() spec.Suggestion {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if len(o.Items) > 0 && o.Cursor >= 0 && o.Cursor < len(o.Items) {
-		return o.Items[o.Cursor].Cmd
+		return o.Items[o.Cursor]
 	}
-	return ""
+	return spec.Suggestion{}
 }
 
 func (o *Overlay) GetTopCmd() string {

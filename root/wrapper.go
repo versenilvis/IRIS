@@ -1290,11 +1290,11 @@ func runWrapper() {
 
 				if matched, consumed := config.MatchKey(inputSlice[i:], config.Get().Keybindings.SelectSuggestion); matched && config.Get().Keybindings.SelectSuggestion != "" {
 					intercepted = true
-					selected := ""
+					var suggestion spec.Suggestion
 					if overlay.IsVisible() {
-						selected = overlay.GetCurrentCmd()
+						suggestion = overlay.GetCurrentSuggestion()
 					}
-					if selected != "" {
+					if selected := suggestion.Cmd; selected != "" {
 						activeModeMu.RLock()
 						currentMode := activeMode
 						activeModeMu.RUnlock()
@@ -1307,6 +1307,7 @@ func runWrapper() {
 							}
 						}
 						isDir := strings.HasSuffix(selected, "/") || strings.HasSuffix(selected, "\\")
+						refresh := isDir || (currentMode == "spec" && !suggestion.IsFile)
 						bufferMu.Lock()
 						naiveBuffer = selected
 						replace := shell.ReplaceLine([]byte(selected), cursorOffset)
@@ -1323,21 +1324,18 @@ func runWrapper() {
 						overlay.SetUserNavigated(false)
 						userNavigated.Store(false)
 						historyPreviewOnly.Store(false)
-						if isDir {
-							// clear the old menu before the shell rewrites the line so stale rows aren't left below
-							writeStdout([]byte(overlay.ClearAndDisable()))
-							_, _ = ptmx.Write(replace)
-							shouldOverlayDraw = true
-						} else {
+						if !refresh {
 							renderMu.Lock()
 							if renderTimer != nil {
 								renderTimer.Stop()
 								renderTimer = nil
 							}
 							renderMu.Unlock()
-							writeStdout([]byte(overlay.ClearAndDisable()))
-							_, _ = ptmx.Write(replace)
 						}
+						// Clear the old menu before the shell rewrites the line to avoid stale rows.
+						writeStdout([]byte(overlay.ClearAndDisable()))
+						_, _ = ptmx.Write(replace)
+						shouldOverlayDraw = refresh
 					}
 					// always consume the full binding atomically so shell native tab completion doesn't fight iris
 					i += consumed - 1

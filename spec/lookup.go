@@ -239,7 +239,7 @@ func Lookup(input string) []Suggestion {
 					genResults := spec.Generator(tokens, prefix, partial)
 					for _, g := range genResults {
 						results = append(results, Suggestion{
-							Cmd: strings.TrimSpace(query) + " " + g.Cmd, Desc: g.Desc, Icon: query, Priority: g.Priority,
+							Cmd: strings.TrimSpace(query) + " " + g.Cmd, Desc: g.Desc, Icon: query, Priority: g.Priority, IsFile: g.IsFile,
 						})
 					}
 				}
@@ -412,6 +412,7 @@ func Lookup(input string) []Suggestion {
 				Desc:     g.Desc,
 				Icon:     rootCmdName,
 				Priority: g.Priority,
+				IsFile:   g.IsFile,
 			})
 		}
 	}
