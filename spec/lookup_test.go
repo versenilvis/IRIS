@@ -2,6 +2,7 @@ package spec
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -391,6 +392,9 @@ func TestLookup_InvalidSubcommandAfterAliasExpansion(t *testing.T) {
 }
 
 func TestLookup_RealGitProvider(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
 	ResetRegistry()
 	Register(&Spec{
 		Name: "git",
@@ -400,39 +404,26 @@ func TestLookup_RealGitProvider(t *testing.T) {
 	// Isolate from the developer's real git configuration by pointing HOME at a temp dir
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[alias]\nrecent = for-each-ref --sort=committerdate refs/heads\n"), 0644); err != nil {
+	gitConfig := filepath.Join(home, ".gitconfig")
+	t.Setenv("GIT_CONFIG_GLOBAL", gitConfig)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	SetCWD(home)
+	t.Cleanup(func() { SetCWD("") })
+	if err := os.WriteFile(gitConfig, []byte("[alias]\nrecent = for-each-ref --sort=committerdate refs/heads\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
-	cwd, _ := os.Getwd()
 	provider := &alias.GitProvider{}
-	aliases := provider.GetAliases(cwd)
-	t.Logf("Real Git aliases: %v", aliases)
-	foundAlias := false
-	for _, a := range aliases {
-		if a.Name == "recent" {
-			foundAlias = true
-			break
-		}
-	}
-	if !foundAlias {
-		t.Skipf("git unavailable or could not read isolated config, got aliases: %v", aliases)
-	}
 	alias.Register(provider)
 	t.Cleanup(alias.Reset)
 
 	results := Lookup("git rec")
-	t.Logf("Lookup('git rec') results: %v", results)
-	found := false
 	for _, r := range results {
-		if strings.Contains(r.Cmd, "recent") {
-			found = true
-			break
+		if r.Cmd == "git recent" && r.Source == "alias" {
+			return
 		}
 	}
-	if !found {
-		t.Errorf("expected 'git recent' in results for real GitProvider, got %v", results)
-	}
+	t.Fatalf("expected 'git recent' from the isolated Git config, got %v", results)
 }
 
 func TestLiveAliasesAndAbbrs(t *testing.T) {
