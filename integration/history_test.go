@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -125,6 +126,8 @@ func TestSearchHistory_PrefixRankedAboveSubstringAndAlias(t *testing.T) {
 }
 
 func TestSearchHistory_FuzzyMatchPreserved(t *testing.T) {
+	t.Setenv("HISTFILE", filepath.Join(t.TempDir(), "history"))
+
 	sessionHistoryMu.Lock()
 	origSessionHistory := sessionHistory
 	sessionHistory = nil
