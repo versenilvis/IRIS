@@ -2,9 +2,25 @@ package pkginstaller
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/versenilvis/iris/spec"
 )
+
+func TestLookupCompletesLocalPacmanArchive(t *testing.T) {
+	dir := t.TempDir()
+	spec.SetCWD(dir)
+	t.Cleanup(func() { spec.SetCWD("") })
+	if err := os.WriteFile(filepath.Join(dir, "example.pkg.tar.zst"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	results := spec.Lookup("pacman -U exam")
+	if len(results) != 1 || results[0].Cmd != "pacman -U example.pkg.tar.zst" || !results[0].IsFile {
+		t.Fatalf("expected the local package archive as a file, got %+v", results)
+	}
+}
 
 func TestDetectPacmanContext(t *testing.T) {
 	tests := []struct {
