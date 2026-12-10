@@ -556,6 +556,3 @@ func TestMultilineCurlSessionVarInRealShell(t *testing.T) {
 		t.Fatalf("multiline session var never appeared: %v\n%s", err, screen(term))
 	}
 }
-
-
-
