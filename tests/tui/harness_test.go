@@ -123,6 +123,14 @@ func startIn(t *testing.T, home string, extraEnv ...string) *tuitest.Terminal {
 	return startInShell(t, "zsh", home, extraEnv...)
 }
 
+func isolateZshConfig(t *testing.T, home string) {
+	t.Helper()
+	// The runner's global zshrc can stop at an interactive compinit prompt.
+	if err := os.WriteFile(filepath.Join(home, ".zshenv"), []byte("unsetopt GLOBAL_RCS\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func startInShell(t *testing.T, shell, home string, extraEnv ...string) *tuitest.Terminal {
 	t.Helper()
 	shellPath, err := exec.LookPath(shell)
@@ -140,6 +148,7 @@ func startInShell(t *testing.T, shell, home string, extraEnv ...string) *tuitest
 	}
 	rc := "PS1='" + prompt + "'\neval \"$(" + bin + " init " + shell + ")\"\n"
 	if shell == "zsh" {
+		isolateZshConfig(t, home)
 		rc = "RPROMPT=''\nunsetopt PROMPT_SP\n" + rc +
 			"[[ -f $ZDOTDIR/.zshrc.extra ]] && source $ZDOTDIR/.zshrc.extra\n"
 	}
@@ -167,7 +176,7 @@ func startInShell(t *testing.T, shell, home string, extraEnv ...string) *tuitest
 		tuitest.WithDir(home),
 	)
 
-	if err := term.WaitForText(">", 20*time.Second); err != nil {
+	if err := term.WaitForText(strings.TrimSpace(prompt), 5*time.Second); err != nil {
 		t.Fatalf("iris never reached a prompt: %v\n%s", err, term.Snapshot())
 	}
 	return term

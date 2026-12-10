@@ -228,9 +228,36 @@ func startInFish(t *testing.T, home string, extraEnv ...string) *tuitest.Termina
 		tuitest.WithDir(home),
 	)
 
-	if err := term.WaitForText(">", 20*time.Second); err != nil {
+	if err := term.WaitForText(">", 5*time.Second); err != nil {
 		t.Fatalf("iris never reached a prompt in fish: %v\n%s", err, term.Snapshot())
 	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			return
+		}
+		// Let Fish and the wrapper reap their children before PTY teardown.
+		if err := term.SendKeys("\x03"); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := term.WaitFor(func(s tuitest.Screen) bool {
+			last := strings.TrimSpace(s.Text())
+			return last == ">" || strings.HasSuffix(last, "\n>")
+		}, 5*time.Second); err != nil {
+			t.Errorf("fish did not clear the prompt before exit: %v", err)
+			return
+		}
+		if err := term.SendKeys("exit\n"); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := term.WaitFor(func(s tuitest.Screen) bool {
+			_, exited := s.ExitCode()
+			return exited
+		}, 5*time.Second); err != nil {
+			t.Errorf("fish did not exit: %v", err)
+		}
+	})
 	return term
 }
 

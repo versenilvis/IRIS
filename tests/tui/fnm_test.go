@@ -17,6 +17,7 @@ func TestFnmMultishellNotDuplicatedInPath(t *testing.T) {
 	}
 
 	home := t.TempDir()
+	isolateZshConfig(t, home)
 	for _, sub := range []string{".config/iris", ".local/share/iris", ".cache"} {
 		if err := os.MkdirAll(filepath.Join(home, sub), 0o755); err != nil {
 			t.Fatal(err)
@@ -68,7 +69,7 @@ fi
 		tuitest.WithDir(home),
 	)
 
-	if err := term.WaitForText(">", 20*time.Second); err != nil {
+	if err := term.WaitForText(">", 5*time.Second); err != nil {
 		t.Fatalf("iris never reached a prompt: %v\n%s", err, term.Snapshot())
 	}
 
