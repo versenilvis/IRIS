@@ -987,24 +987,24 @@ func TestSessionVarsAndSecurity(t *testing.T) {
 		}
 	})
 
-	t.Run("FOO=bar echo does not leak env prefix", func(t *testing.T) {
+	t.Run("command env prefix does not leak", func(t *testing.T) {
 		ResetSessionEnv()
-		ApplySessionEnvFromCommand("FOO=bar echo hi")
-		for _, r := range Lookup("echo $FO") {
-			if r.Cmd == "echo $FOO" {
-				t.Errorf("env prefix FOO=bar echo must not persist FOO")
+		ApplySessionEnvFromCommand("IRIS_SCOPE_TEST=bar echo hi")
+		for _, r := range Lookup("echo $IRIS_SCOPE") {
+			if r.Cmd == "echo $IRIS_SCOPE_TEST" {
+				t.Error("command env prefix must not persist IRIS_SCOPE_TEST")
 			}
 		}
 	})
 
-	t.Run("subshell (FOO=1) and pipeline echo x | read FOO do not leak", func(t *testing.T) {
+	t.Run("subshell and pipeline variables do not leak", func(t *testing.T) {
 		ResetSessionEnv()
-		ApplySessionEnvFromCommand("(FOO=1)")
-		ApplySessionEnvFromCommand("echo x | read FOO")
-		ApplySessionEnvFromCommand(`curl -d "FOO=1"`)
+		ApplySessionEnvFromCommand("(IRIS_SCOPE_TEST=1)")
+		ApplySessionEnvFromCommand("echo x | read IRIS_SCOPE_TEST")
+		ApplySessionEnvFromCommand(`curl -d "IRIS_SCOPE_TEST=1"`)
 		ApplySessionEnvFromCommand(`set -euo pipefail`)
-		for _, r := range Lookup("echo $FO") {
-			if r.Cmd == "echo $FOO" {
+		for _, r := range Lookup("echo $IRIS_SCOPE") {
+			if r.Cmd == "echo $IRIS_SCOPE_TEST" {
 				t.Errorf("subshell/pipeline/quote must not add FOO")
 			}
 		}
