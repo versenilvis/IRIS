@@ -552,6 +552,31 @@ func TestLookup_OptionTakesArgTraversal(t *testing.T) {
 	}
 }
 
+func TestLookup_QuotesGeneratedOptionPaths(t *testing.T) {
+	ResetRegistry()
+	SetCWD(t.TempDir())
+	t.Cleanup(func() { SetCWD("") })
+	if err := os.Mkdir(filepath.Join(GetCWD(), "my repo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	Register(&Spec{Name: "git", Options: []Option{
+		{Name: "-C", Generator: FileGenerator("/")},
+		{Name: "--git-dir", Generator: FileGenerator("/")},
+	}})
+
+	for input, want := range map[string]string{
+		`git -C my`:         `git -C "my repo/"`,
+		`git -C "my`:        `git -C "my repo/`,
+		`git --git-dir=my`:  `git --git-dir="my repo/"`,
+		`git --git-dir='my`: `git --git-dir='my repo/`,
+	} {
+		results := Lookup(input)
+		if len(results) != 1 || results[0].Cmd != want || !results[0].NoSpace {
+			t.Errorf("Lookup(%q) = %+v, want %q without trailing space", input, results, want)
+		}
+	}
+}
+
 func TestLookup_OptionChoicesAndSuppression(t *testing.T) {
 	ResetRegistry()
 	Register(&Spec{

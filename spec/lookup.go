@@ -151,6 +151,17 @@ func Lookup(input string) []Suggestion {
 	return lookupInternal(input, false, inlineAdded, inlineRemoved)
 }
 
+func formatGeneratedArgument(value, raw string, quote byte) string {
+	if len(raw) > 0 && quote != 0 && raw[0] == quote {
+		if value == "" || value[0] != quote {
+			return string(quote) + value
+		}
+	} else if strings.ContainsAny(value, " \t") && !strings.HasPrefix(value, `"`) {
+		return `"` + value + `"`
+	}
+	return value
+}
+
 func lookupInternal(input string, inSubshell bool, inlineAdded []string, inlineRemoved map[string]bool) []Suggestion {
 	curShell := shell.GetCurrent()
 	shellAliasesMu.RLock()
@@ -491,6 +502,7 @@ func lookupInternal(input string, inSubshell bool, inlineAdded []string, inlineR
 		}
 	}
 	linePrefix := linePrefixBuilder.String()
+	rawPartial := parsedTokens[len(parsedTokens)-1].Raw
 
 	attachedOpt, attachedVal, isAttached := findOptionOrAttached(partial, currentOpts)
 	if attachedOpt == nil {
@@ -505,7 +517,7 @@ func lookupInternal(input string, inSubshell bool, inlineAdded []string, inlineR
 			genResults := attachedOpt.Generator(tokens, prefix, attachedVal)
 			for _, g := range genResults {
 				results = append(results, Suggestion{
-					Cmd:      linePrefix + " " + attachedOpt.Name + sep + g.Cmd,
+					Cmd:      linePrefix + " " + attachedOpt.Name + sep + formatGeneratedArgument(g.Cmd, strings.TrimPrefix(rawPartial, attachedOpt.Name+sep), pctx.QuoteChar),
 					Desc:     g.Desc,
 					Icon:     rootCmdName,
 					Priority: g.Priority,
@@ -535,7 +547,7 @@ func lookupInternal(input string, inSubshell bool, inlineAdded []string, inlineR
 			genResults := activeOptForPartial.Generator(tokens, prefix, partial)
 			for _, g := range genResults {
 				results = append(results, Suggestion{
-					Cmd:      linePrefix + " " + g.Cmd,
+					Cmd:      linePrefix + " " + formatGeneratedArgument(g.Cmd, rawPartial, pctx.QuoteChar),
 					Desc:     g.Desc,
 					Icon:     rootCmdName,
 					Priority: g.Priority,
@@ -592,21 +604,7 @@ func lookupInternal(input string, inSubshell bool, inlineAdded []string, inlineR
 				continue
 			}
 
-			suggested := g.Cmd
-			unclosedQuotePrefix := ""
-			if pctx.InQuote && len(parsedTokens) > 0 {
-				rawLast := parsedTokens[len(parsedTokens)-1].Raw
-				if len(rawLast) > 0 && (rawLast[0] == '"' || rawLast[0] == '\'') && rawLast[0] == pctx.QuoteChar {
-					unclosedQuotePrefix = string(rawLast[0])
-				}
-			}
-			if unclosedQuotePrefix != "" {
-				if !strings.HasPrefix(suggested, unclosedQuotePrefix) {
-					suggested = unclosedQuotePrefix + suggested
-				}
-			} else if strings.Contains(suggested, " ") && !strings.HasPrefix(suggested, "\"") {
-				suggested = "\"" + suggested + "\""
-			}
+			suggested := formatGeneratedArgument(g.Cmd, rawPartial, pctx.QuoteChar)
 
 			// if the suggestion is a full path that includes
 			// words already in the command line (multi-word support), we replace
@@ -716,7 +714,7 @@ func lookupInternal(input string, inSubshell bool, inlineAdded []string, inlineR
 					genResults := opt.Generator(tokens, prefix, "")
 					for _, g := range genResults {
 						results = append(results, Suggestion{
-							Cmd:      linePrefix + " " + opt.Name + g.Cmd,
+							Cmd:      linePrefix + " " + opt.Name + formatGeneratedArgument(g.Cmd, "", 0),
 							Desc:     g.Desc,
 							Icon:     rootCmdName,
 							Priority: optPriority,
