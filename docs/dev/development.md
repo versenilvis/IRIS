@@ -33,13 +33,15 @@ Run `just -l` to quickly view all available recipes organized by group.
 just reload
 ```
 
-### Running unit tests
+### Running tests
 
 ```bash
 just test
 # OR
 go test -v ./...
 ```
+
+Run terminal tests separately with `go test -count=1 -v ./tests/tui`. They build IRIS, drive real shells through a PTY, and check the rendered screen. Install Bash, Zsh, and Fish for shell coverage. The real `fnm` test also needs `fnm` on `PATH`.
 
 ### Running linter
 
