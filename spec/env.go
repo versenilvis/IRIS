@@ -172,7 +172,8 @@ func applyStatementEnvEffects(stmt Statement, addFn, removeFn func(string)) {
 		return
 
 	case "set":
-		isFish := shell.Current != nil && shell.Current.GetName() == "fish"
+		curShell := shell.GetCurrent()
+		isFish := curShell != nil && curShell.GetName() == "fish"
 		hasFishFlag := false
 		eraseMode := false
 		queryMode := false

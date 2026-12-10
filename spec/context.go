@@ -388,7 +388,8 @@ func ParseContext(input string, cursorPos int) ParsedContext {
 	segment := activeCtx.segment
 	outerPrefix := activeCtx.outerPrefix
 
-	allowBraced := shell.Current == nil || shell.Current.GetName() != "fish"
+	curShell := shell.GetCurrent()
+	allowBraced := curShell == nil || curShell.GetName() != "fish"
 	tokens, varCtx := TokenizeWithVarState(segment, allowBraced)
 	if varCtx.Active {
 		varCtx.DollarPos += len(outerPrefix)
