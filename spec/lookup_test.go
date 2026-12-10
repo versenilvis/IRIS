@@ -1084,3 +1084,25 @@ func TestSessionVarsAndSecurity(t *testing.T) {
 		}
 	})
 }
+
+func TestActivateShellAliasesPreservesPerShellState(t *testing.T) {
+	ResetLiveAliases()
+	defer ResetLiveAliases()
+
+	SetLiveAliasesForShell("zsh", map[string]string{"gs": "git status"})
+	SetLiveAbbrsForShell("fish", map[string]string{"gco": "git checkout"})
+	SetLiveAliasesForShell("bash", map[string]string{"ll": "ls -la"})
+
+	ActivateShellAliases("bash")
+	if val, ok := GetAlias("ll"); !ok || val != "ls -la" {
+		t.Fatalf("expected bash alias ll, got %q (%v)", val, ok)
+	}
+	if _, ok := GetAlias("gs"); ok {
+		t.Fatal("did not expect zsh alias gs in bash")
+	}
+
+	ActivateShellAliases("zsh")
+	if val, ok := GetAlias("gs"); !ok || val != "git status" {
+		t.Fatalf("expected restored zsh alias gs, got %q (%v)", val, ok)
+	}
+}

@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 type procInfo struct {
@@ -96,4 +98,76 @@ func getActiveInnerShell(rootPid int, defaultShell string) string {
 		return shell
 	}
 	return findDeepest(rootPid, defaultShell)
+}
+
+// parseShellSwitch parses "IRIS_SHELL:<name>:<pid>" reports and resolves the shell's PGID
+func parseShellSwitch(payload string) (name string, pgid int, ok bool) {
+	shellName, pidStr, hasPID := strings.Cut(payload, ":")
+	switch shellName {
+	case "bash", "zsh", "fish":
+	default:
+		return "", 0, false
+	}
+	if hasPID && pidStr != "" {
+		if pid, err := strconv.Atoi(pidStr); err == nil && pid > 0 {
+			if resolved, pgErr := unix.Getpgid(pid); pgErr == nil && resolved > 0 {
+				pgid = resolved
+			} else {
+				pgid = pid
+			}
+		}
+	}
+	return shellName, pgid, true
+}
+
+// detectForegroundShell identifies interactive subshells (even without init hooks)
+// by inspecting /proc/<pgrp>/comm and cmdline so switching shells stays live
+func detectForegroundShell(pgrp int) (string, bool) {
+	if pgrp <= 0 {
+		return "", false
+	}
+	commData, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pgrp))
+	if err != nil {
+		return "", false
+	}
+	comm := strings.ToLower(strings.TrimSpace(string(commData)))
+	var shellName string
+	switch {
+	case strings.Contains(comm, "zsh"):
+		shellName = "zsh"
+	case strings.Contains(comm, "bash"):
+		shellName = "bash"
+	case strings.Contains(comm, "fish"):
+		shellName = "fish"
+	default:
+		return "", false
+	}
+
+	cmdlineData, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pgrp))
+	if err != nil {
+		return shellName, true
+	}
+	args := strings.Split(strings.TrimRight(string(cmdlineData), "\x00"), "\x00")
+	if !isInteractiveShellArgs(args) {
+		return "", false
+	}
+	return shellName, true
+}
+
+func isInteractiveShellArgs(args []string) bool {
+	if len(args) <= 1 {
+		return true
+	}
+	for _, arg := range args[1:] {
+		if arg == "" {
+			continue
+		}
+		if arg == "-c" {
+			return false
+		}
+		if !strings.HasPrefix(arg, "-") {
+			return false
+		}
+	}
+	return true
 }

@@ -62,6 +62,7 @@ type Suggestion struct {
 	Confidence int    // 0-100
 	Priority   int    // static author priority
 	NoSpace    bool
+	IsFile     bool
 }
 
 var Registry = map[string]*Spec{}

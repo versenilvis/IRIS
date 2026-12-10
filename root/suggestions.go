@@ -17,7 +17,9 @@ import (
 
 // MergeResults collects and dedupes suggestions for a query and mode
 func MergeResults(query string, mode string) []spec.Suggestion {
-	maxSugg := config.Get().UI.MaxSuggestions
+	cfg := config.Get()
+	maxSugg := cfg.UI.MaxSuggestions
+	specInHistory := cfg.Core.SpecInHistory
 	seen := make(map[string]bool)
 	deduped := []spec.Suggestion{}
 	normalizedQuery := strings.TrimSpace(query)
@@ -79,7 +81,7 @@ func MergeResults(query string, mode string) []spec.Suggestion {
 		// only boost a spec suggestion above history when the user has typed
 		// enough of it to be specific (coverage >= 70%). this avoids short queries
 		// like "git" pulling up system binaries above real history commands.
-		if normalizedQuery != "" {
+		if specInHistory && normalizedQuery != "" {
 			qLen := len(normalizedQuery)
 			for _, s := range cmdResults {
 				if s.Cmd == "" || s.Icon == "system" || s.Desc == "system command" {
@@ -101,8 +103,10 @@ func MergeResults(query string, mode string) []spec.Suggestion {
 		}
 	}
 
-	for _, s := range cmdResults {
-		addSuggestion(s)
+	if mode != "history" || specInHistory {
+		for _, s := range cmdResults {
+			addSuggestion(s)
+		}
 	}
 
 	injectAISuggestion(&deduped, seen, normalizedQuery)

@@ -42,6 +42,12 @@ if [[ -o interactive ]] && [ -t 0 ] && [ -z "$IRIS_PID" ] && [ -z "$IRIS_RESCUE"
     exec iris
 fi
 
+# a nested shell on the same tty inherits IRIS_FD but not the descriptor,
+# so the prompt hook must not be installed
+if [ -n "$IRIS_FD" ]; then
+    { true >&"$IRIS_FD"; } 2>/dev/null || unset IRIS_PID IRIS_IS_CHILD IRIS_FD IRIS_TTY
+fi
+
 # Iris Autocomplete Hook
 if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
   # the cursor comes with the line: sending only $LBUFFER made iris drop
@@ -52,6 +58,10 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
 
   _iris_sync_cwd() {
     print -u $IRIS_FD -N -r -- "IRIS_CWD:$PWD" 2>/dev/null
+  }
+
+  _iris_send_shell() {
+    print -u $IRIS_FD -N -r -- "IRIS_SHELL:zsh:$$" 2>/dev/null
   }
 
   _iris_send_aliases() {
@@ -65,6 +75,7 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
 
   _iris_precmd() {
     local iris_exit_code=$?
+    _iris_send_shell
     _iris_sync_cwd
     _iris_send_aliases
     print -u $IRIS_FD -N -r -- "IRIS_CMD_STOP:$iris_exit_code" 2>/dev/null
@@ -73,6 +84,8 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
   _iris_preexec() {
     print -u $IRIS_FD -N -r -- "IRIS_CMD_START" 2>/dev/null
   }
+
+  _iris_send_shell
 
   autoload -Uz add-zle-hook-widget
   autoload -Uz add-zsh-hook
@@ -107,6 +120,12 @@ if [[ $- == *i* ]] && [ -t 0 ] && [ -z "$IRIS_PID" ] && [ -z "$IRIS_RESCUE" ] &&
     exec iris
 fi
 
+# a nested shell on the same tty inherits IRIS_FD but not the descriptor,
+# so the prompt hook must not be installed
+if [ -n "$IRIS_FD" ]; then
+    { true >&"$IRIS_FD"; } 2>/dev/null || unset IRIS_PID IRIS_IS_CHILD IRIS_FD IRIS_TTY
+fi
+
 # Iris Autocomplete Hook
 if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
   _iris_last_line=""
@@ -121,36 +140,76 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
     fi
   }
 
+  _iris_exit_code=0
+  _iris_exit_saved=0
+
+  _iris_save_exit() {
+    _iris_exit_code=$?
+    _iris_exit_saved=1
+  }
+
+  _iris_ensure_precmd() {
+    if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a "* ]]; then
+      local last_idx=$(( ${#PROMPT_COMMAND[@]} - 1 ))
+      local first="${PROMPT_COMMAND[0]-}"
+      local last="${PROMPT_COMMAND[$last_idx]-}"
+      local ok=0
+      if (( ${#PROMPT_COMMAND[@]} == 1 )) && [[ "$first" == "_iris_precmd" ]]; then
+        ok=1
+      elif (( ${#PROMPT_COMMAND[@]} > 1 )) && [[ "$first" == "_iris_save_exit" ]] && [[ "$last" == "_iris_precmd" ]]; then
+        ok=1
+      fi
+      if (( ! ok )); then
+        local -a filtered=()
+        local item
+        for item in "${PROMPT_COMMAND[@]}"; do
+          [[ "$item" == "_iris_save_exit" || "$item" == "_iris_precmd" ]] && continue
+          filtered+=("$item")
+        done
+        if (( ${#filtered[@]} > 0 )); then
+          PROMPT_COMMAND=("_iris_save_exit" "${filtered[@]}" "_iris_precmd")
+        else
+          PROMPT_COMMAND=("_iris_precmd")
+        fi
+      fi
+    elif [[ "${PROMPT_COMMAND-}" != "_iris_precmd" ]] && { [[ "${PROMPT_COMMAND-}" != "_iris_save_exit;"* ]] || [[ "${PROMPT_COMMAND-}" != *";_iris_precmd" ]]; }; then
+      local pc="${PROMPT_COMMAND-}"
+      pc="${pc#_iris_save_exit;}"
+      pc="${pc%%;_iris_precmd}"
+      pc="${pc#_iris_precmd}"
+      if [[ -n "$pc" ]]; then
+        PROMPT_COMMAND="_iris_save_exit;$pc;_iris_precmd"
+      else
+        PROMPT_COMMAND="_iris_precmd"
+      fi
+    fi
+  }
+
   _iris_bash_cmd_start() {
+    _iris_ensure_precmd
     printf 'IRIS_CMD_START\0' >&$IRIS_FD 2>/dev/null
   }
 
-  _iris_send_line() {
-    if [[ "$READLINE_LINE" != "$_iris_last_line" ]]; then
-      _iris_last_line="$READLINE_LINE"
-      printf 'IRIS_LINE:%%d:%%s\0' "$READLINE_POINT" "$READLINE_LINE" >&$IRIS_FD 2>/dev/null
-    fi
+  _iris_send_shell() {
+    printf 'IRIS_SHELL:bash:%%d\0' "$$" >&$IRIS_FD 2>/dev/null
   }
 
   _iris_precmd() {
     local iris_exit_code=$?
+    if (( _iris_exit_saved )); then
+      iris_exit_code=$_iris_exit_code
+      _iris_exit_saved=0
+    fi
+    _iris_send_shell
     printf 'IRIS_CWD:%%s\0' "$PWD" >&$IRIS_FD 2>/dev/null
     _iris_send_aliases
     printf 'IRIS_CMD_STOP:%%d\0' "$iris_exit_code" >&$IRIS_FD 2>/dev/null
   }
 
+  _iris_send_shell
   trap '_iris_bash_cmd_start' DEBUG
-  PROMPT_COMMAND="_iris_precmd${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
-  # binding the paste-start sequence itself would replace readline's
-  # bracketed-paste-begin, so a pasted newline would run the line. Report the
-  # line from a private sequence, then hand the paste to readline as usual.
-  # ble.sh reads pastes with its own editor and runs the first line of a
-  # multiline paste if anything is bound to the paste-start sequence.
-  if [[ -z "${BLE_VERSION-}" ]]; then
-    bind -x '"\e[9200~": _iris_send_line' 2>/dev/null
-    bind '"\e[9201~": bracketed-paste-begin' 2>/dev/null
-    bind '"\e[200~": "\e[9200~\e[9201~"' 2>/dev/null
-  fi
+  _iris_ensure_precmd
+  # leave \e[200~ to readline so pre-paste READLINE_LINE doesn't overwrite wrapper's naiveBuffer
 fi
 `)
 		case "fish":
@@ -182,6 +241,11 @@ if status is-interactive; and test -t 0; and not set -q IRIS_PID; and not set -q
     exec iris
 end
 
+# a nested shell on the same tty inherits IRIS_FD but not the descriptor
+if set -q IRIS_FD; and test -d /dev/fd; and not test -e /dev/fd/$IRIS_FD
+    set -e IRIS_PID IRIS_IS_CHILD IRIS_FD IRIS_TTY
+end
+
 # Iris Autocomplete Hook
 if set -q IRIS_PID; and set -q IRIS_FD
 %s
@@ -195,6 +259,7 @@ if set -q IRIS_PID; and set -q IRIS_FD
     end
 
     function _iris_fish_precmd --on-event fish_prompt
+        printf "IRIS_SHELL:fish:%%s\x00" "$fish_pid" >&$IRIS_FD 2>/dev/null
         printf "IRIS_CWD:%%s\x00" "$PWD" >&$IRIS_FD 2>/dev/null
 
         # fish abbr is builtin and faster, so we check it first
@@ -217,6 +282,7 @@ if set -q IRIS_PID; and set -q IRIS_FD
     function _iris_fish_preexec --on-event fish_preexec
         printf "IRIS_CMD_START\x00" >&$IRIS_FD 2>/dev/null
     end
+    printf "IRIS_SHELL:fish:%%s\x00" "$fish_pid" >&$IRIS_FD 2>/dev/null
 end
 `, disableFishAutosuggest)
 		}
@@ -334,6 +400,7 @@ debug = false
 expand-alias = true
 auto-execute = false
 auto-close = false
+spec-in-history = true
 navigate-closed = "history"
 
 [ui]

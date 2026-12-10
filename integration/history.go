@@ -28,6 +28,7 @@ var (
 	searcherCache  *fuzzy.Searcher
 	mu             sync.Mutex
 	lastModTime    int64
+	lastHistFile   string
 
 	atuinCmds     []string
 	atuinLastMod  int64
@@ -130,8 +131,8 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 	}
 
 	shellName := "bash"
-	if shell.Current != nil {
-		shellName = shell.Current.GetName()
+	if cur := shell.GetCurrent(); cur != nil {
+		shellName = cur.GetName()
 	}
 
 	var histFile string
@@ -146,6 +147,13 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 		default:
 			histFile = filepath.Join(home, ".bash_history")
 		}
+	}
+
+	if histFile != lastHistFile {
+		historyCache = nil
+		idMapCache = make(map[string]int)
+		lastModTime = 0
+		lastHistFile = histFile
 	}
 
 	atuinMode := config.Get().Core.Atuin
