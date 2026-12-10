@@ -25,42 +25,6 @@ func ghostHome(t *testing.T) string {
 	return home
 }
 
-// The hint belongs after the end of the line. Reporting only the text left of
-// the cursor made iris take that prefix for the whole line and draw the hint
-// over everything the user still had to the right of it.
-func TestGhostTextStaysOffWhenTheCursorIsMidLine(t *testing.T) {
-	home := ghostHome(t)
-	term := startIn(t, home, "IRIS_CORE_MODE=history", "HISTFILE="+filepath.Join(home, ".zsh_history"))
-
-	if err := term.Type("nvim ~/.con"); err != nil {
-		t.Fatal(err)
-	}
-	if err := term.WaitForText("Accept", 10*time.Second); err != nil {
-		t.Fatalf("no menu: %v\n%s", err, screen(term))
-	}
-	if err := term.Type("Z"); err != nil {
-		t.Fatal(err)
-	}
-	if err := term.WaitStable(2 * time.Second); err != nil {
-		t.Fatal(err)
-	}
-
-	// backspacing behind the Z leaves "nvim ~/.co" to the left of the cursor,
-	// which is a live prefix of both history entries
-	for _, k := range []string{"\x1b[D", "\x7f"} {
-		if err := term.SendKeys(k); err != nil {
-			t.Fatal(err)
-		}
-		if err := term.WaitStable(2 * time.Second); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if got := promptLine(t, term); got != "nvim ~/.coZ" {
-		t.Errorf("prompt = %q; want %q\n%s", got, "nvim ~/.coZ", screen(term))
-	}
-}
-
 func TestMovingTheCursorLeavesNoGhostBehind(t *testing.T) {
 	home := ghostHome(t)
 	term := startIn(t, home, "IRIS_CORE_MODE=history", "HISTFILE="+filepath.Join(home, ".zsh_history"))

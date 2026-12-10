@@ -41,7 +41,7 @@ just test
 go test -v ./...
 ```
 
-Run terminal tests separately with `go test -count=1 -v ./tests/tui`. They build IRIS, drive real shells through a PTY, and check the rendered screen. Install Bash, Zsh, and Fish for shell coverage. The real `fnm` test also needs `fnm` on `PATH`.
+Run terminal tests separately with `go test -count=1 -v ./tests/tui`. They build IRIS, drive real shells through a PTY, and check the rendered screen. Install Bash, Zsh, and Fish for shell coverage.
 
 ### Running linter
 
