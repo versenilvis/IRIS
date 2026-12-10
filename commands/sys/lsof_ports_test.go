@@ -1,6 +1,8 @@
 package sys
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -8,10 +10,25 @@ import (
 	"github.com/versenilvis/iris/spec"
 )
 
-func TestLiveFetchListeningPorts(t *testing.T) {
+func TestFetchListeningPortsFromSS(t *testing.T) {
+	binDir := t.TempDir()
+	t.Setenv("PATH", binDir)
+	ss := "#!/bin/sh\n[ \"$1\" = -ltnpH ] || exit 1\nprintf '%s\\n' 'LISTEN 0 128 127.0.0.1:38081 0.0.0.0:*'\n"
+	if err := os.WriteFile(filepath.Join(binDir, "ss"), []byte(ss), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	portCacheMu.Lock()
+	cachedPortList = nil
+	portCacheMu.Unlock()
+	t.Cleanup(func() {
+		portCacheMu.Lock()
+		cachedPortList = nil
+		portCacheMu.Unlock()
+	})
+
 	ports := fetchListeningPorts()
-	if len(ports) == 0 {
-		t.Errorf("expected at least 1 port or fallback")
+	if len(ports) != 1 || ports[0].Cmd != ":38081" {
+		t.Fatalf("expected port :38081 from ss, got %v", ports)
 	}
 }
 
