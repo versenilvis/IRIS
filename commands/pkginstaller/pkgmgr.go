@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/versenilvis/iris/internal/config"
 	"github.com/versenilvis/iris/spec"
 )
 
@@ -124,15 +125,15 @@ func (c *PacmanCache) GetInstalled(partial string) []spec.Suggestion {
 }
 
 func (c *PacmanCache) initRepoCache() {
-	home, _ := os.UserHomeDir()
-	if home != "" {
-		yayCache := filepath.Join(home, ".cache/yay/completion.cache")
+	if dir, err := os.UserCacheDir(); err == nil {
+		yayCache := filepath.Join(dir, "yay", "completion.cache")
 		if stat, err := os.Stat(yayCache); err == nil && time.Since(stat.ModTime()) < 7*24*time.Hour {
 			c.loadFlatCache(yayCache, stat.ModTime())
 			return
 		}
-
-		irisCache := filepath.Join(home, ".cache/iris/pacman_sync.cache")
+	}
+	if dir, err := config.CachePath(); err == nil {
+		irisCache := filepath.Join(dir, "pacman_sync.cache")
 		if stat, err := os.Stat(irisCache); err == nil {
 			syncStat, sErr := os.Stat("/var/lib/pacman/sync")
 			if sErr == nil && !syncStat.ModTime().After(stat.ModTime()) {
@@ -251,9 +252,7 @@ func (c *PacmanCache) triggerBackgroundSyncRefresh() {
 		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
 
-	home, _ := os.UserHomeDir()
-	if home != "" {
-		irisCacheDir := filepath.Join(home, ".cache/iris")
+	if irisCacheDir, err := config.CachePath(); err == nil {
 		_ = os.MkdirAll(irisCacheDir, 0o755)
 		irisCacheFile := filepath.Join(irisCacheDir, "pacman_sync.cache")
 

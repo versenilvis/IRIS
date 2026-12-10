@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/versenilvis/iris/internal/config"
 	"github.com/versenilvis/iris/spec"
 )
 
@@ -138,9 +139,8 @@ func (c *BrewCache) GetInstalled(partial string) []spec.Suggestion {
 }
 
 func (c *BrewCache) initRepoCache() {
-	home, _ := os.UserHomeDir()
-	if home != "" {
-		irisCache := filepath.Join(home, ".cache/iris/brew_formulae.cache")
+	if dir, err := config.CachePath(); err == nil {
+		irisCache := filepath.Join(dir, "brew_formulae.cache")
 		if stat, err := os.Stat(irisCache); err == nil && time.Since(stat.ModTime()) < 24*time.Hour {
 			c.loadFlatRepoCache(irisCache, stat.ModTime())
 			return
@@ -222,9 +222,7 @@ func (c *BrewCache) triggerBackgroundRepoRefresh() {
 	})
 
 	now := time.Now()
-	home, _ := os.UserHomeDir()
-	if home != "" {
-		irisCacheDir := filepath.Join(home, ".cache/iris")
+	if irisCacheDir, err := config.CachePath(); err == nil {
 		_ = os.MkdirAll(irisCacheDir, 0o755)
 		irisCacheFile := filepath.Join(irisCacheDir, "brew_formulae.cache")
 

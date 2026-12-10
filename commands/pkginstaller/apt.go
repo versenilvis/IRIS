@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/versenilvis/iris/internal/config"
 	"github.com/versenilvis/iris/spec"
 )
 
@@ -115,9 +116,8 @@ func (c *AptCache) GetInstalled(partial string) []spec.Suggestion {
 }
 
 func (c *AptCache) initRepoCache() {
-	home, _ := os.UserHomeDir()
-	if home != "" {
-		irisCache := filepath.Join(home, ".cache/iris/apt_repo.cache")
+	if dir, err := config.CachePath(); err == nil {
+		irisCache := filepath.Join(dir, "apt_repo.cache")
 		if stat, err := os.Stat(irisCache); err == nil {
 			listsStat, lErr := os.Stat("/var/lib/apt/lists")
 			if lErr == nil && !listsStat.ModTime().After(stat.ModTime()) {
@@ -190,9 +190,7 @@ func (c *AptCache) triggerBackgroundRepoRefresh() {
 		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
 
-	home, _ := os.UserHomeDir()
-	if home != "" {
-		irisCacheDir := filepath.Join(home, ".cache/iris")
+	if irisCacheDir, err := config.CachePath(); err == nil {
 		_ = os.MkdirAll(irisCacheDir, 0o755)
 		irisCacheFile := filepath.Join(irisCacheDir, "apt_repo.cache")
 

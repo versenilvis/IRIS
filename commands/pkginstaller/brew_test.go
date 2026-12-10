@@ -63,3 +63,26 @@ func TestBrewCacheLoadFlatRepoCache(t *testing.T) {
 		t.Errorf("expected desc 'cask', got %q", res[0].Desc)
 	}
 }
+
+func TestBrewRepoCacheUsesXDG(t *testing.T) {
+	home, cacheDir, binDir := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", cacheDir)
+	t.Setenv("PATH", binDir)
+	if err := os.WriteFile(filepath.Join(binDir, "brew"), []byte("#!/bin/sh\n[ \"$1\" != formulae ] || printf 'ripgrep\\n'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cache := &BrewCache{}
+	cache.triggerBackgroundRepoRefresh()
+	if _, err := os.Stat(filepath.Join(cacheDir, "iris", "brew_formulae.cache")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".cache", "iris")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected legacy cache: %v", err)
+	}
+	loaded := &BrewCache{}
+	loaded.initRepoCache()
+	if results := loaded.GetRepo("rip"); len(results) != 1 || results[0].Cmd != "ripgrep" {
+		t.Fatalf("expected cached ripgrep, got %v", results)
+	}
+}
