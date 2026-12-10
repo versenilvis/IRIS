@@ -397,7 +397,7 @@ func ParseContext(input string, cursorPos int) ParsedContext {
 
 	heredocIdx := -1
 	for i, tok := range tokens {
-		if isHeredocOp(tok.Value) {
+		if isHeredocOp(tok.Raw) {
 			heredocIdx = i
 			break
 		}

@@ -104,6 +104,8 @@ func TestParseContext(t *testing.T) {
 		{"cat <<", -1, "cat", 1, false, true, "", 0},
 		{"cat << ", -1, "cat", 2, false, true, "", 0},
 		{`cat <<< "str"`, -1, "cat", 2, false, false, "", 0},
+		{`git commit -m "<< draft" --a`, -1, "git", 4, false, false, "", 0},
+		{`echo \<<EOF`, -1, "echo", 1, false, false, "", 0},
 		{"cat <<EOF | grep -", -1, "grep", 1, false, false, "cat <<EOF | ", 0},
 
 		// subshells & backticks
