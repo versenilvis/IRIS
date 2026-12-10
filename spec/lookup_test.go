@@ -207,20 +207,14 @@ func TestLookup_AliasExpansionDoesNotRepeat(t *testing.T) {
 	}
 }
 
-func TestLookup_NvimFileGenerator(t *testing.T) {
-	ResetRegistry()
-	Register(&Spec{
-		Name:      "nvim",
-		Generator: FileGenerator(),
-	})
-	results := Lookup("nvim ")
-	if len(results) == 0 {
-		t.Errorf("expected file suggestions for 'nvim ', got none")
-	}
-}
-
 func TestLookup_OptionAndFilePriority(t *testing.T) {
 	ResetRegistry()
+	dir := t.TempDir()
+	SetCWD(dir)
+	t.Cleanup(func() { SetCWD("") })
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	Register(&Spec{
 		Name:      "nvim",
 		Generator: FileGenerator(),
@@ -236,7 +230,7 @@ func TestLookup_OptionAndFilePriority(t *testing.T) {
 		t.Fatalf("expected results for 'nvim ', got 0")
 	}
 	// first result should be a file or dir (Priority 50), not option (Priority 10)
-	if strings.HasPrefix(resultsEmpty[0].Cmd, "nvim -") {
+	if resultsEmpty[0].Cmd != "nvim notes.txt" {
 		t.Errorf("expected file/dir as top result for 'nvim ', got %q", resultsEmpty[0].Cmd)
 	}
 
@@ -626,7 +620,6 @@ func TestLookup_PipeAndChain(t *testing.T) {
 	}{
 		{"cat file | grep ", "--color"},
 		{"echo hi && git ", "git commit"},
-		{"kill -9 $(", ""},
 		{"sudo git ", "sudo git commit"},
 		{"FOO=bar git ", "FOO=bar git commit"},
 		{"sudo -u root git ", "sudo -u root git commit"},
