@@ -64,13 +64,23 @@ func GetCWD() string {
 // NOTE: it will skip hidden file start with dot prefix unless configured otherwise
 func FileGenerator(filters ...string) GeneratorFunc {
 	dirOnly := false
-	filterSet := make(map[string]bool)
+	var suffixes []string
 	for _, f := range filters {
 		if f == "/" {
 			dirOnly = true
 			continue
 		}
-		filterSet[strings.ToLower(f)] = true
+		suffixes = append(suffixes, strings.ToLower(f))
+	}
+	matchesSuffix := func(name string) bool {
+		name = strings.ToLower(name)
+		for _, suffix := range suffixes {
+			if suffix == "" && filepath.Ext(name) == "" || suffix == name ||
+				strings.HasPrefix(suffix, ".") && strings.HasSuffix(name, suffix) {
+				return true
+			}
+		}
+		return len(suffixes) == 0
 	}
 
 	return func(tokens []string, prefix string, partial string) []Suggestion {
@@ -146,7 +156,7 @@ func FileGenerator(filters ...string) GeneratorFunc {
 			}
 
 			if isDir {
-				if dirOnly || len(filterSet) == 0 {
+				if dirOnly || len(suffixes) == 0 {
 					results = append(results, Suggestion{
 						Cmd:      fullPath + "/",
 						Desc:     "directory",
@@ -171,8 +181,7 @@ func FileGenerator(filters ...string) GeneratorFunc {
 							if strings.HasPrefix(subName, ".") {
 								continue
 							}
-							ext := strings.ToLower(filepath.Ext(subName))
-							if filterSet[ext] {
+							if matchesSuffix(subName) {
 								results = append(results, Suggestion{
 									Cmd:      fullPath + "/" + subName,
 									Desc:     "file",
@@ -191,11 +200,8 @@ func FileGenerator(filters ...string) GeneratorFunc {
 			}
 
 			// if filters are set, only show matching extensions
-			if len(filterSet) > 0 {
-				ext := strings.ToLower(filepath.Ext(name))
-				if !filterSet[ext] {
-					continue
-				}
+			if !matchesSuffix(name) {
+				continue
 			}
 			desc := "file"
 			if ext := strings.ToLower(filepath.Ext(name)); ext != "" {
