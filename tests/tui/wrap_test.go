@@ -47,7 +47,6 @@ func startWithHistory(t *testing.T, prefix string) *tuitest.Terminal {
 func TestBoxStaysWholeWhenTheCommandWraps(t *testing.T) {
 	prefix := "echo " + strings.Repeat("z", 300) + " "
 	term := startWithHistory(t, prefix)
-	defer func() { _ = term.Close() }()
 
 	if err := term.Type(prefix[:40]); err != nil {
 		t.Fatal(err)

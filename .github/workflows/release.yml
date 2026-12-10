@@ -42,8 +42,15 @@ jobs:
                   version: v2.11.4
                   verify: false
 
+            - name: Install shells for terminal tests
+              run: |
+                  if ! command -v zsh || ! command -v fish; then
+                      sudo apt-get update
+                      sudo apt-get install -y --no-install-recommends zsh fish
+                  fi
+
             - name: Run Tests
-              run: go test -v ./...
+              run: go test ./...
 
             - name: Create vendor tarball
               if: startsWith(github.ref, 'refs/tags/v')

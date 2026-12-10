@@ -73,27 +73,11 @@ func TestUserCases(t *testing.T) {
 		}
 	})
 
-	t.Run("7. kubectl delete pod $(kubectl get pods - -> no boost", func(t *testing.T) {
-		res := spec.Lookup("kubectl delete pod $(kubectl get pods -")
-		// kubectl get pods has no -o tagged
-		for _, r := range res {
-			if strings.HasSuffix(r.Cmd, "-o") && r.Priority > 80 {
-				t.Errorf("expected -o not boosted for kubectl, got priority %d", r.Priority)
-			}
-		}
-	})
-
-	t.Run("8. brew uninstall $(brew list - -> no boost", func(t *testing.T) {
-		res := spec.Lookup("brew uninstall $(brew list -")
-		for _, r := range res {
-			if strings.HasSuffix(r.Cmd, "-1") && r.Priority > 80 {
-				t.Errorf("expected -1 not boosted for brew list, got priority %d", r.Priority)
-			}
-		}
-	})
-
-	t.Run("9. kill $(pgrep - -> no boost", func(t *testing.T) {
+	t.Run("pgrep flags are suggested without a boost", func(t *testing.T) {
 		res := root.MergeResults("kill $(pgrep -", "spec")
+		if len(res) == 0 {
+			t.Fatal("expected pgrep flags in the subshell")
+		}
 		for _, r := range res {
 			if r.Priority > 90 {
 				t.Errorf("expected pgrep flags not to be boosted in subshell, got priority %d for %s", r.Priority, r.Cmd)

@@ -12,7 +12,16 @@ import (
 )
 
 func TestTabOnGitSwitchShowsBranches(t *testing.T) {
+	for _, shell := range []string{"bash", "zsh", "fish"} {
+		t.Run(shell, func(t *testing.T) { checkTabOnGitSwitch(t, shell) })
+	}
+}
+
+func checkTabOnGitSwitch(t *testing.T, shell string) {
+	t.Helper()
 	home := t.TempDir()
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	for _, args := range [][]string{
 		{"init", "--initial-branch=main"},
 		{"-c", "user.name=Iris Test", "-c", "user.email=iris@example.com", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "initial"},
@@ -25,8 +34,13 @@ func TestTabOnGitSwitchShowsBranches(t *testing.T) {
 		}
 	}
 
-	term := startIn(t, home, "IRIS_CORE_MODE=spec", "IRIS_UI_GHOST_TEXT=0")
-	defer func() { _ = term.Close() }()
+	var term *tuitest.Terminal
+	env := []string{"IRIS_CORE_MODE=spec", "IRIS_UI_GHOST_TEXT=0"}
+	if shell == "fish" {
+		term = startInFish(t, home, env...)
+	} else {
+		term = startInShell(t, shell, home, env...)
+	}
 	if err := term.Type("git swi"); err != nil {
 		t.Fatal(err)
 	}
@@ -35,6 +49,9 @@ func TestTabOnGitSwitchShowsBranches(t *testing.T) {
 	}
 	if err := term.SendKeys(tuitest.Tab); err != nil {
 		t.Fatal(err)
+	}
+	if err := term.WaitForText("> git switch", 5*time.Second); err != nil {
+		t.Fatalf("Tab did not insert the subcommand: %v\n%s", err, screen(term))
 	}
 	if err := term.WaitForText("git switch tab-test-branch", 3*time.Second); err != nil {
 		t.Fatalf("branch suggestion did not appear after Tab: %v\n%s", err, screen(term))
@@ -52,7 +69,6 @@ func TestTabRefreshesDirectoryAndClosesOnFile(t *testing.T) {
 	}
 
 	term := startIn(t, home, "IRIS_CORE_MODE=spec", "IRIS_UI_GHOST_TEXT=0")
-	defer func() { _ = term.Close() }()
 	if err := term.Type("cat tab-f"); err != nil {
 		t.Fatal(err)
 	}

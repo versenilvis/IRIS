@@ -51,9 +51,4 @@ func TestSysSpecsRegistered(t *testing.T) {
 	if killSpec.Generator == nil {
 		t.Errorf("expected kill spec to have processPIDGenerator")
 	}
-	results := killSpec.Generator([]string{"kill"}, "kill", "")
-	if len(results) == 0 {
-		// running environment might have processes
-		t.Logf("kill generator returned 0 results in sandbox")
-	}
 }

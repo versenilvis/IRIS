@@ -139,7 +139,7 @@ func TestInheritedIrisFD(t *testing.T) {
 	})
 	shells := []struct{ name, args, body string }{
 		{"bash", "--noprofile --norc -c", "export IRIS_PID=99999 IRIS_FD=13 IRIS_IS_CHILD=1 IRIS_TTY=$(tty 2>/dev/null); eval \"$IRIS_INIT\"; if declare -F _iris_precmd >/dev/null; then echo HOOK; fi; if [ -n \"${IRIS_IS_CHILD-}\" ]; then echo CHILD; fi; ${PROMPT_COMMAND-}"},
-		{"zsh", "-f -c", "export IRIS_PID=99999 IRIS_FD=13 IRIS_IS_CHILD=1 IRIS_TTY=$(tty 2>/dev/null); eval \"$IRIS_INIT\"; if whence -w _iris_precmd >/dev/null 2>&1; then echo HOOK; fi; if [ -n \"${IRIS_IS_CHILD-}\" ]; then echo CHILD; fi"},
+		{"zsh", "-f -c", "export IRIS_PID=99999 IRIS_FD=13 IRIS_IS_CHILD=1 IRIS_TTY=${TTY:-$(tty 2>/dev/null)}; eval \"$IRIS_INIT\"; if whence -w _iris_precmd >/dev/null 2>&1; then echo HOOK; fi; if [ -n \"${IRIS_IS_CHILD-}\" ]; then echo CHILD; fi"},
 		{"fish", "--no-config -c", "set -gx IRIS_PID 99999; set -gx IRIS_FD 13; set -gx IRIS_IS_CHILD 1; set -gx IRIS_TTY (tty 2>/dev/null); eval \"$IRIS_INIT\"; if functions -q _iris_fish_precmd; echo HOOK; end; if set -q IRIS_IS_CHILD; echo CHILD; end; emit fish_prompt"},
 	}
 	for _, sh := range shells {
@@ -165,7 +165,7 @@ func TestInheritedIrisFD(t *testing.T) {
 				text := string(out)
 				hook, child := strings.Contains(text, "HOOK"), strings.Contains(text, "CHILD")
 				bad := strings.Contains(text, "Bad file descriptor")
-				if bad || (open && (!hook || !child || runErr != nil)) || (!open && (hook || runErr != nil)) {
+				if bad || runErr != nil || hook != open || child != open {
 					t.Fatalf("err=%v\n%s", runErr, text)
 				}
 			})
