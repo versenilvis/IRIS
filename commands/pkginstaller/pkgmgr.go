@@ -446,7 +446,6 @@ func installedPackageGenerator(pm string) spec.GeneratorFunc {
 }
 
 func smartPacmanGenerator(pm string) spec.GeneratorFunc {
-	cache := getPacmanCache()
 	fallback := installedPackageGenerator(pm)
 
 	return func(tokens []string, prefix string, partial string) []spec.Suggestion {
@@ -457,12 +456,12 @@ func smartPacmanGenerator(pm string) spec.GeneratorFunc {
 		ctx := detectPacmanContext(tokens)
 		switch ctx {
 		case ctxInstalled:
-			if res := cache.GetInstalled(partial); len(res) > 0 {
+			if res := getPacmanCache().GetInstalled(partial); len(res) > 0 {
 				return res
 			}
 			return fallback(tokens, prefix, partial)
 		case ctxRepo:
-			return cache.GetRepo(partial)
+			return getPacmanCache().GetRepo(partial)
 		case ctxLocalFile:
 			return spec.FileGenerator(".pkg.tar", ".pkg.tar.zst", ".pkg.tar.xz", ".pkg.tar.gz")(tokens, prefix, partial)
 		case ctxRepoName:

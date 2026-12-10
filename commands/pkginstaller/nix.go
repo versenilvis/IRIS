@@ -145,12 +145,11 @@ func (c *NixCache) GetInstalled(partial string) []spec.Suggestion {
 }
 
 func nixInstalledGenerator() spec.GeneratorFunc {
-	cache := getNixCache()
 	return func(tokens []string, prefix string, partial string) []spec.Suggestion {
 		if strings.HasPrefix(partial, "-") {
 			return nil
 		}
-		return cache.GetInstalled(partial)
+		return getNixCache().GetInstalled(partial)
 	}
 }
 

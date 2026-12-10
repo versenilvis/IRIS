@@ -227,23 +227,21 @@ func (c *RpmCache) GetRepo(partial string) []spec.Suggestion {
 }
 
 func dnfInstallGenerator() spec.GeneratorFunc {
-	cache := getRpmCache()
 	return func(tokens []string, prefix string, partial string) []spec.Suggestion {
 		if strings.HasPrefix(partial, "-") {
 			return nil
 		}
-		return cache.GetRepo(partial)
+		return getRpmCache().GetRepo(partial)
 	}
 }
 
 func dnfInstalledGenerator(pm string) spec.GeneratorFunc {
-	cache := getRpmCache()
 	fallback := installedPackageGenerator(pm)
 	return func(tokens []string, prefix string, partial string) []spec.Suggestion {
 		if strings.HasPrefix(partial, "-") {
 			return nil
 		}
-		if res := cache.GetInstalled(partial); len(res) > 0 {
+		if res := getRpmCache().GetInstalled(partial); len(res) > 0 {
 			return res
 		}
 		return fallback(tokens, prefix, partial)

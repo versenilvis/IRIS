@@ -226,23 +226,21 @@ func (c *AptCache) GetRepo(partial string) []spec.Suggestion {
 }
 
 func aptInstallGenerator() spec.GeneratorFunc {
-	cache := getAptCache()
 	return func(tokens []string, prefix string, partial string) []spec.Suggestion {
 		if strings.HasPrefix(partial, "-") {
 			return nil
 		}
-		return cache.GetRepo(partial)
+		return getAptCache().GetRepo(partial)
 	}
 }
 
 func aptInstalledGenerator() spec.GeneratorFunc {
-	cache := getAptCache()
 	fallback := installedPackageGenerator("apt")
 	return func(tokens []string, prefix string, partial string) []spec.Suggestion {
 		if strings.HasPrefix(partial, "-") {
 			return nil
 		}
-		if res := cache.GetInstalled(partial); len(res) > 0 {
+		if res := getAptCache().GetInstalled(partial); len(res) > 0 {
 			return res
 		}
 		return fallback(tokens, prefix, partial)

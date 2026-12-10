@@ -258,23 +258,21 @@ func (c *BrewCache) GetRepo(partial string) []spec.Suggestion {
 }
 
 func brewInstallGenerator() spec.GeneratorFunc {
-	cache := getBrewCache()
 	return func(tokens []string, prefix string, partial string) []spec.Suggestion {
 		if strings.HasPrefix(partial, "-") {
 			return nil
 		}
-		return cache.GetRepo(partial)
+		return getBrewCache().GetRepo(partial)
 	}
 }
 
 func brewInstalledGenerator() spec.GeneratorFunc {
-	cache := getBrewCache()
 	fallback := installedPackageGenerator("brew")
 	return func(tokens []string, prefix string, partial string) []spec.Suggestion {
 		if strings.HasPrefix(partial, "-") {
 			return nil
 		}
-		if res := cache.GetInstalled(partial); len(res) > 0 {
+		if res := getBrewCache().GetInstalled(partial); len(res) > 0 {
 			return res
 		}
 		return fallback(tokens, prefix, partial)
