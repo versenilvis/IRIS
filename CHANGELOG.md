@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.8.3](https://github.com/versenilvis/iris/releases/tag/v0.8.3) - 2026-12-11
+
+### Bug fixes
+
+- Restore follow-up suggestions after Tab ([#208](https://github.com/versenilvis/iris/issues/208)) ([bdb682](https://github.com/versenilvis/iris/commit/bdb68203f7876f36a051b36ac4bc42d1620fff28))
+
+### Features
+
+- Improve context-aware shell completions ([#209](https://github.com/versenilvis/iris/issues/209)) ([10bb06](https://github.com/versenilvis/iris/commit/10bb06b84769e2bccbb6785fa26826ab6c7cb827))
+
 ## [v0.8.2](https://github.com/versenilvis/iris/releases/tag/v0.8.2) - 2026-12-06
 
 ### Bug fixes
