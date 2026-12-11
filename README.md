@@ -277,6 +277,9 @@ eval "$(iris init bash)"
 eval (iris init fish | string collect)
 ```
 
+> [!NOTE]
+> Warp Terminal injects its shell bootstrap through stdin, which conflicts with IRIS raw-mode input handling. The zsh init hook skips autostart when `TERM_PROGRAM=WarpTerminal`; starting IRIS manually in Warp is unsupported.
+
 ## Configuration guide
 
 IRIS uses a clean TOML configuration file located at `~/.config/iris/config.toml`

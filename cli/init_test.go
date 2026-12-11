@@ -111,6 +111,24 @@ func TestInitAutostartSkipsExecutionString(t *testing.T) {
 	}
 }
 
+func TestZshAutostartSkipsWarpTerminal(t *testing.T) {
+	script := captureInitScript(t, "zsh")
+	head, _, found := strings.Cut(script, "exec iris")
+	if !found {
+		t.Fatal("zsh init script has no autostart")
+	}
+
+	cond := strings.LastIndex(head, "\nif ")
+	if cond < 0 {
+		t.Fatal("zsh autostart is not inside an if")
+	}
+
+	const guard = `[ "$TERM_PROGRAM" != "WarpTerminal" ]`
+	if !strings.Contains(head[cond:], guard) {
+		t.Fatalf("zsh autostart is not guarded for Warp:\n%s", head[cond:])
+	}
+}
+
 func TestMigrateFishEvalCmd(t *testing.T) {
 	legacy := "# Iris Autocomplete\niris init fish | source\n\nset -gx EDITOR nvim\n"
 
