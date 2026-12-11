@@ -30,11 +30,11 @@ jobs:
             - name: Setup Go
               uses: actions/setup-go@v5
               with:
-                  go-version: "1.24"
+                  go-version-file: go.mod
                   cache: true
 
-            - name: Tidy
-              run: go mod tidy
+            - name: Check Go module files
+              run: go mod tidy -diff
 
             - name: Run Linter
               uses: golangci/golangci-lint-action@v8
