@@ -577,60 +577,54 @@ func runWrapper() {
 	var suggestionsEnabled atomic.Bool
 	suggestionsEnabled.Store(config.Get().UI.GhostText != config.GhostTextIndividual)
 
-	// Shared handler for configured navigation keys (e.g. ctrl+j / ctrl+k).
-	// Moves the overlay cursor when visible, otherwise opens history/spec
-	// list and selects the next item in the requested direction.
+	previewSelection := func(selectedCmd string, replaceLine bool) {
+		bufferMu.Lock()
+		var toWrite []byte
+		if replaceLine && selectedCmd != "" {
+			safeSelected := sanitizePTYText(selectedCmd)
+			naiveBuffer = safeSelected
+			toWrite = shell.ReplaceLine([]byte(safeSelected), cursorOffset)
+			cursorOffset = 0
+		}
+		bufCopy := naiveBuffer
+		offsetCopy := cursorOffset
+		bufferMu.Unlock()
+
+		// keep TypedQuery untouched so Esc/Ctrl+R can restore what the user typed
+		overlay.SetCursorOffset(offsetCopy)
+
+		draw := func() {
+			var b strings.Builder
+			if !disableGhostText.Load() {
+				b.WriteString(overlay.RenderGhostText(bufCopy, true, offsetCopy == 0))
+			}
+			b.WriteString(overlay.Render())
+			writeStdout([]byte(b.String()))
+		}
+		if len(toWrite) > 0 {
+			_, _ = ptmx.Write(toWrite)
+			overlay.SetScreenLine(bufCopy)
+			// A wrapped selection can overwrite the box until the shell finishes repainting.
+			drawAfterEcho(echoMarker(bufCopy), draw)
+		} else {
+			draw()
+		}
+	}
+
 	handleNavKey := func(dir string) {
 		if overlay.IsVisible() {
 			intercepted = true
 			userNavigated.Store(true)
 
-			arrowDir := "down"
-			if dir == "up" {
-				arrowDir = "up"
-			}
-			moved, selectedCmd := overlay.MoveCursor(arrowDir)
+			moved, selectedCmd := overlay.MoveCursor(dir)
 			if !moved {
 				return
 			}
 
-			bufferMu.Lock()
 			activeModeMu.RLock()
 			isHistMode := activeMode == "history" && !historyPreviewOnly.Load()
 			activeModeMu.RUnlock()
-			var toWrite []byte
-			if isHistMode && selectedCmd != "" {
-				safeSelected := sanitizePTYText(selectedCmd)
-				naiveBuffer = safeSelected
-				toWrite = shell.ReplaceLine([]byte(safeSelected), cursorOffset)
-				cursorOffset = 0
-			}
-			bufCopy := naiveBuffer
-			offsetCopy := cursorOffset
-			bufferMu.Unlock()
-
-			// keep TypedQuery untouched so Esc/Ctrl+R can restore what the user typed
-			overlay.SetCursorOffset(offsetCopy)
-
-			draw := func() {
-				var b strings.Builder
-				if !disableGhostText.Load() {
-					b.WriteString(overlay.RenderGhostText(bufCopy, true, offsetCopy == 0))
-				}
-				b.WriteString(overlay.Render())
-				writeStdout([]byte(b.String()))
-			}
-			if len(toWrite) > 0 {
-				_, _ = ptmx.Write(toWrite)
-				overlay.SetScreenLine(bufCopy)
-				// Wait for the shell to echo this line back rather than for the
-				// pty to fall quiet. Under continuous navigation it never falls
-				// quiet, so the quiet-based wait always ran out its cap and
-				// that cap became the frame rate.
-				drawAfterEcho(echoMarker(bufCopy), draw)
-			} else {
-				draw()
-			}
+			previewSelection(selectedCmd, isHistMode)
 		} else if suggestionsEnabled.Load() {
 			// hidden-overlay history navigation only when suggestions are enabled;
 			// otherwise let the navigation keys pass through to the shell
@@ -668,15 +662,7 @@ func runWrapper() {
 
 				selected := overlay.SetHistoryList(historyList, dir == "up", bufQuery)
 				if selected != "" {
-					bufferMu.Lock()
-					naiveBuffer = selected
-					replace := shell.ReplaceLine([]byte(selected), cursorOffset)
-					cursorOffset = 0
-					bufferMu.Unlock()
-
-					userNavigated.Store(true)
-					writeStdout([]byte(overlay.Render()))
-					_, _ = ptmx.Write(replace)
+					previewSelection(selected, true)
 				}
 			}
 		}

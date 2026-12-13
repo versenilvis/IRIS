@@ -79,3 +79,40 @@ func TestBoxStaysWholeWhenTheCommandWraps(t *testing.T) {
 	}
 	assertBoxIntact(t, term, 5, "back to one row")
 }
+
+func TestHistoryPasteNavigation(t *testing.T) {
+	const prompt = "project main\n> "
+	t.Setenv("IRIS_TUI_PROMPT", prompt)
+	term := startWithHistory(t, "echo ")
+	long := "echo " + strings.Repeat("q", cols+20)
+	paste := "echo first\necho second \\\npart\n" + long
+	for _, key := range []tuitest.Key{tuitest.Key("\x1b[200~" + paste + "\x1b[201~"), "\r"} {
+		if err := term.SendKeys(key); err != nil {
+			t.Fatal(err)
+		}
+		if err := term.WaitStable(2 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, step := range []struct {
+		key  tuitest.Key
+		want string
+	}{
+		{tuitest.Up, long},
+		{tuitest.Up, "echo second part"},
+		{tuitest.Down, long},
+	} {
+		if err := term.SendKeys(step.key); err != nil {
+			t.Fatal(err)
+		}
+		if err := term.WaitStable(2 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		got := screen(term)
+		assertBoxIntact(t, term, 5, "after navigating")
+		if strings.Count(got, "╭") != 1 || strings.Count(got, "│") != 10 ||
+			strings.Count(got, prompt) != 2 || !strings.Contains(strings.ReplaceAll(got, "\n", ""), "> "+step.want) {
+			t.Fatalf("broken history preview at step %d:\n%s", i, got)
+		}
+	}
+}

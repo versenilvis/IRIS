@@ -15,6 +15,18 @@ import (
 	"github.com/versenilvis/iris/spec"
 )
 
+// History previews share one line with the shell input, including during ghost completion.
+var historyBreaks = strings.NewReplacer("\\\r\n", "", "\\\n", "", "\r\n", " ", "\n", " ", "\r", " ", "\t", " ")
+
+func historyLine(cmd string) string {
+	for i := 0; i < len(cmd); i++ {
+		if cmd[i] < 0x20 || cmd[i] == 0x7f {
+			return sanitizePTYText(historyBreaks.Replace(cmd))
+		}
+	}
+	return cmd
+}
+
 // MergeResults collects and dedupes suggestions for a query and mode
 func MergeResults(query string, mode string) []spec.Suggestion {
 	cfg := config.Get()
@@ -70,7 +82,7 @@ func MergeResults(query string, mode string) []spec.Suggestion {
 			}
 
 			addSuggestion(spec.Suggestion{
-				Cmd:        h.Cmd,
+				Cmd:        historyLine(h.Cmd),
 				Desc:       h.Source,
 				Icon:       icon,
 				Source:     h.Source,
@@ -144,7 +156,7 @@ func MergeResults(query string, mode string) []spec.Suggestion {
 		if len(tokens) > 0 {
 			rootCmd = tokens[0]
 		}
-		
+
 		ctxTimeout, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
 		store, _ := scoring.GetFrecencyStore()
