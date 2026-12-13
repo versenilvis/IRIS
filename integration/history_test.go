@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -462,5 +463,53 @@ func TestLazyHistorySearch(t *testing.T) {
 		if e != nil || len(got) == 0 || got[0].Cmd != "echo item-000" {
 			t.Fatalf("missing older command: %v %v", got, e)
 		}
+	}
+}
+
+func TestHistorySwitchDuringWarmup(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HISTFILE", filepath.Join(dir, "empty"))
+	previous := sessionHistory
+	sessionHistory = nil
+	defer func() { sessionHistory = previous }()
+	defer SetHistoryStore(nil)
+	open := func(label string) *scoring.FrecencyStore {
+		t.Helper()
+		store, err := scoring.NewFrecencyStore(filepath.Join(dir, label+".db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		entries := make([]scoring.HistoryEntry, 150)
+		for i := range entries {
+			entries[i].Cmd = fmt.Sprintf("echo %s-%03d", label, i)
+		}
+		if err = store.ImportHistory(t.Context(), entries); err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	// Equal event cursors must not let a previous store publish its cache.
+	first, second := open("first"), open("second")
+	SetHistoryStore(first)
+	if _, err := SearchHistory("", nil); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	wg.Go(WarmHistorySearch)
+	wg.Go(func() {
+		if _, err := SearchHistory("000", nil); err != nil {
+			t.Error(err)
+		}
+	})
+	SetHistoryStore(second)
+	menu, err := SearchHistory("", nil)
+	wg.Wait()
+	if err != nil || len(menu) == 0 || menu[0].Cmd != "echo second-149" {
+		t.Fatalf("stale menu: %v", err)
+	}
+	got, err := SearchHistory("000", nil)
+	if err != nil || len(got) == 0 || got[0].Cmd != "echo second-000" {
+		t.Fatalf("stale index: %v, %v", got, err)
 	}
 }
