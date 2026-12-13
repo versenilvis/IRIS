@@ -31,7 +31,7 @@
               subPackages = ["cmd/iris"];
 
               proxyVendor = true;
-              vendorHash = "sha256-huyTWK6ef42KY2zmFIQuFoeR8B8XKHE7OVfFnfefeCU=";
+              vendorHash = "sha256-J0d0QWF5tQvxXTVZv6hjNTlWabCswO7vAyiloYO4xLY=";
 
               doCheck = false;
 

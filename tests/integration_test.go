@@ -6,8 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/versenilvis/iris/spec"
 	_ "github.com/versenilvis/iris/commands"
+	"github.com/versenilvis/iris/internal/scoring"
+	"github.com/versenilvis/iris/root"
+	"github.com/versenilvis/iris/spec"
 )
 
 func TestIntegration_ZoxideMultiWord(t *testing.T) {
@@ -33,7 +35,7 @@ func TestIntegration_ZoxideMultiWord(t *testing.T) {
 		// Simulating user typing "z My Awe"
 		input := "z My Awe"
 		results := spec.Lookup(input)
-		
+
 		found := false
 		for _, r := range results {
 			// Expected result should be "z My Awesome Project/"
@@ -49,6 +51,16 @@ func TestIntegration_ZoxideMultiWord(t *testing.T) {
 			t.Errorf("Could not find 'My Awesome Project' in suggestions for %q", input)
 		}
 	})
+}
+
+func TestIntegration_SubshellLsofFlow(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	defer scoring.CloseGlobalFrecencyStore()
+
+	results := root.MergeResults("kill -9 $(lsof -", "spec")
+	if len(results) == 0 || results[0].Cmd != "kill -9 $(lsof -t" {
+		t.Fatalf("expected -t first in the subshell, got %v", results)
+	}
 }
 
 // TestNoDuplicateSpecNames guards the whole registry. Specs register from

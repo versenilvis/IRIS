@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/versenilvis/iris/integration"
+	"github.com/versenilvis/iris/internal/config"
 	"github.com/versenilvis/iris/spec"
 	"github.com/versenilvis/iris/spec/alias"
 )
@@ -75,6 +76,24 @@ func TestMergeResults(t *testing.T) {
 		}
 		if res[0].Source != "session" && res[0].Source != "history" && res[0].Source != "atuin" {
 			t.Errorf("expected history command at top, got %q (source %s)", res[0].Cmd, res[0].Source)
+		}
+	})
+
+	t.Run("History Mode Excludes Specs When SpecInHistory Disabled", func(t *testing.T) {
+		origCfg := config.Get()
+		t.Cleanup(func() { config.Init(origCfg) })
+		cfgCopy := *origCfg
+		cfgCopy.Core.SpecInHistory = false
+		config.Init(&cfgCopy)
+
+		integration.RecordSessionCommand("docker compose up -d --build")
+		for _, query := range []string{"docker", "docker p", "git stat"} {
+			res := MergeResults(query, "history")
+			for _, r := range res {
+				if r.Source == "spec" || r.Source == "" {
+					t.Errorf("query %q: unexpected spec suggestion %q when spec-in-history is false", query, r.Cmd)
+				}
+			}
 		}
 	})
 

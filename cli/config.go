@@ -63,7 +63,7 @@ auto-execute = false
 # conflicts with shell autopair plugins (e.g. zsh-autopair, fish autopair), do not enable both
 auto-close = false
 
-# 0 = off, 1 = atuin history only, 2 = atuin history + default history
+# 0 = IRIS history, 1 = atuin history only, 2 = atuin history + IRIS history
 atuin-history = 0
 
 # custom atuin database path (leave empty for default)
@@ -71,6 +71,9 @@ atuin-db-path = ""
 
 # probe unknown binaries with ` + "`__complete`" + ` for Cobra-based CLI suggestions.
 cobra-probe-enabled = true
+
+# include command spec suggestions while in history mode
+spec-in-history = true
 
 # what navigate-up/navigate-down do while the menu is closed:
 # "history" = browse iris history, "shell" = leave the key to the shell (e.g. atuin)

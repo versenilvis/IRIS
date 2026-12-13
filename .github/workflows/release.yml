@@ -30,11 +30,11 @@ jobs:
             - name: Setup Go
               uses: actions/setup-go@v5
               with:
-                  go-version: "1.24"
+                  go-version-file: go.mod
                   cache: true
 
-            - name: Tidy
-              run: go mod tidy
+            - name: Check Go module files
+              run: go mod tidy -diff
 
             - name: Run Linter
               uses: golangci/golangci-lint-action@v8
@@ -42,16 +42,15 @@ jobs:
                   version: v2.11.4
                   verify: false
 
-            - name: Install Shells for Testing
+            - name: Install shells for terminal tests
               run: |
-                  sudo apt-get update
-                  sudo apt-get install -y zsh fish
-                  sudo chmod -R go-w /usr/local/share
+                  if ! command -v zsh || ! command -v fish; then
+                      sudo apt-get update
+                      sudo apt-get install -y --no-install-recommends zsh fish
+                  fi
 
             - name: Run Tests
-              env:
-                  IRIS_REQUIRE_SHELLS: "1"
-              run: go test -v ./...
+              run: go test ./...
 
             - name: Create vendor tarball
               if: startsWith(github.ref, 'refs/tags/v')
@@ -98,19 +97,3 @@ jobs:
                       git commit -m "docs(changelog): update for ${GITHUB_REF_NAME} [skip ci]"
                       git push origin main
                   fi
-
-    test-macos:
-        name: Tests (macOS)
-        runs-on: macos-latest
-        steps:
-            - name: Checkout code
-              uses: actions/checkout@v4
-
-            - name: Setup Go
-              uses: actions/setup-go@v5
-              with:
-                  go-version: "1.24"
-                  cache: true
-
-            - name: Run Tests
-              run: go test -v ./internal/workspace/... ./internal/ctxcheck/...

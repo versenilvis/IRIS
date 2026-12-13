@@ -17,7 +17,7 @@
   [![Documentation](https://img.shields.io/badge/docs-available-brightgreen?style=for-the-badge&logo=github&logoColor=white)](#install)
   [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=for-the-badge&logo=github&logoColor=white)](./CONTRIBUTING.md)
 
-  <a href="#why-iris-instead-of-fig">Comparison</a> · <a href="#install">Install</a> · <a href="#default-shortcuts">Shortcuts</a> · <a href="#configuration-guide">Configuration</a> · <a href="#reporting-bugs">Reporting bugs</a>
+  <a href="#why-iris-instead-of-fig">Comparison</a> · <a href="#install">Install</a> · <a href="#default-shortcuts">Shortcuts</a> · <a href="#configuration-guide">Configuration</a> · <a href="#reporting-bugs">Reporting bugs</a> · <a href="./.github/README.zh-CN.md">简体中文</a>
   <p>IRIS (Intelligent Real-time Input Suggestion) - A shell auto-completion tool that works like code editor's IntelliSense</p>
 
 </div>
@@ -50,7 +50,7 @@ Run iris wherever you already work; your local machine, a remote server, or anyw
 ## Why IRIS instead of Fig
 
 > [!IMPORTANT]
-> **[Fig](https://app.fig.io/) was officially sunset in September 2024 and migrated to Amazon Q Developer (which requires cloud authentication and proprietary bloat)**
+> **[Fig](https://app.fig.io/) was officially sunset in September 2024 and migrated to Amazon Q Developer (which requires cloud authentication and proprietary bloat)**\
 > **IRIS is the lightweight, open-source, zero-telemetry alternative built purely on native Go and TTY with no accounts, no GUI app, and no background daemons required**
 
 ### How it compares
@@ -144,13 +144,13 @@ If you are using Nix Flakes, you can consume this module directly without buildi
    nix profile add github:versenilvis/iris
    ```
 
-   **Option C: Using Home Manager**
+   **Option C: Using Home Manager**\
    *(Ensure you pass `inputs` to modules via `extraSpecialArgs`)*
    ```nix
    home.packages = [ inputs.iris.packages.${pkgs.system}.default ];
    ```
 
-   **Option D: Without Home Manager (NixOS System)**
+   **Option D: Without Home Manager (NixOS System)**\
    *(Ensure you pass `inputs` to modules via `specialArgs`)*
    ```nix
    environment.systemPackages = [ inputs.iris.packages.${pkgs.system}.default ];
@@ -306,6 +306,15 @@ The directory must exist, since a path that points nowhere is almost always a ty
 
 State and history (`~/.local/share/iris`) are **not** affected, so profiles share the remembered mode and frecency ranking.
 
+### Command history
+
+IRIS stores submitted commands in `$XDG_DATA_HOME/iris/history.db` (by default `~/.local/share/iris/history.db`). Terminals and profiles share this history. Each command appears once in the menu, ordered by its most recent use. Typing a query prioritizes matching commands.
+
+On upgrade, IRIS uses the most recent recorded time for each command in its existing scoring data. It also imports missing commands from shell history. Commands without a recorded time follow dated commands in shell history order. Importing a command again leaves its position unchanged.
+
+> [!IMPORTANT]
+> Removing a command from your shell history leaves the IRIS copy intact. Commands submitted through IRIS may be saved even if your shell excludes them from its history.
+
 ### Sample `config.toml`
 
 ```toml
@@ -318,9 +327,10 @@ debug = false                  # verbose logging to iris.log (also: iris -d)
 expand-alias = true            # expand aliases on space and in suggestions
 auto-execute = false           # run suggestion immediately instead of inserting it
 auto-close = false             # automatically close brackets and quotes (conflicts with shell autopair plugins)
-atuin-history = 0              # 0 = shell history, 1 = atuin, 2 = both
+atuin-history = 0              # 0 = IRIS history, 1 = atuin, 2 = both
 atuin-db-path = ""             # path to atuin's history.db, empty = use default
 cobra-probe-enabled = true     # fall back to probing cobra binaries for completions
+spec-in-history = true         # include spec suggestions while in history mode
 navigate-closed = "history"    # menu closed: "history" browses iris history, "shell" hands the key to the shell (atuin)
 
 [ui]
@@ -417,7 +427,7 @@ timeout_ms = 5000  # ms before giving up
 </div>
 
 > [!TIP]
-> **We keep all available theme templates in the [`themes/`](./themes) directory**
+> **We keep all available theme templates in the [`themes/`](./themes) directory**\
 > **Feel free to create your own theme or contribute a new color scheme by adding it to this directory**
 
 IRIS has theme TOML configuration file located at `~/.config/iris/theme.toml`
@@ -615,3 +625,11 @@ Feel free to reach out via:
 - [Email](mailto:versedev.store@proton.me)
 - [Twitter](https://twitter.com/versenilvis)
 - [GitHub issues](https://github.com/versenilvis/iris/issues/new)
+
+## Contributors
+
+Thanks to all our contributors!
+
+<a href="https://github.com/versenilvis/iris/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=versenilvis/iris&max=300&columns=24" alt="All Iris's contributors" />
+</a>

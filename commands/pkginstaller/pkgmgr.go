@@ -1,13 +1,399 @@
 package pkginstaller
 
 import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/versenilvis/iris/internal/config"
 	"github.com/versenilvis/iris/spec"
 )
+
+type pkgContext int
+
+const (
+	ctxNone pkgContext = iota
+	ctxInstalled
+	ctxRepo
+	ctxLocalFile
+	ctxRepoName
+)
+
+type CompactPkg struct {
+	Name string
+	Desc string
+}
+
+type PacmanCache struct {
+	mu sync.RWMutex
+
+	installedPkgs  []CompactPkg
+	installedMtime time.Time
+
+	repoPkgs     []CompactPkg
+	syncMtime    time.Time
+	isRefreshing atomic.Bool
+}
+
+var (
+	globalPacmanCache *PacmanCache
+	pacmanCacheOnce   sync.Once
+)
+
+func getPacmanCache() *PacmanCache {
+	pacmanCacheOnce.Do(func() {
+		c := &PacmanCache{}
+		c.refreshInstalled()
+		c.initRepoCache()
+		globalPacmanCache = c
+	})
+	return globalPacmanCache
+}
+
+func (c *PacmanCache) refreshInstalled() {
+	stat, err := os.Stat("/var/lib/pacman/local")
+	if err != nil {
+		return
+	}
+
+	c.mu.RLock()
+	if !c.installedMtime.IsZero() && stat.ModTime().Equal(c.installedMtime) {
+		c.mu.RUnlock()
+		return
+	}
+	c.mu.RUnlock()
+
+	entries, err := os.ReadDir("/var/lib/pacman/local")
+	if err != nil {
+		return
+	}
+
+	pkgs := make([]CompactPkg, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		// package dir is formatted as <pkgname>-<pkgver>-<pkgrel>
+		lastDash := strings.LastIndex(name, "-")
+		if lastDash > 0 {
+			prevDash := strings.LastIndex(name[:lastDash], "-")
+			if prevDash > 0 {
+				name = name[:prevDash]
+			}
+		}
+		pkgs = append(pkgs, CompactPkg{
+			Name: name,
+			Desc: "installed",
+		})
+	}
+
+	slices.SortFunc(pkgs, func(a, b CompactPkg) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+
+	c.mu.Lock()
+	c.installedPkgs = pkgs
+	c.installedMtime = stat.ModTime()
+	c.mu.Unlock()
+}
+
+func (c *PacmanCache) GetInstalled(partial string) []spec.Suggestion {
+	if stat, err := os.Stat("/var/lib/pacman/local"); err == nil {
+		c.mu.RLock()
+		needRefresh := stat.ModTime().After(c.installedMtime)
+		c.mu.RUnlock()
+		if needRefresh {
+			c.refreshInstalled()
+		}
+	}
+
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return filterPrefix(c.installedPkgs, partial, "installed")
+}
+
+func (c *PacmanCache) initRepoCache() {
+	if dir, err := os.UserCacheDir(); err == nil {
+		yayCache := filepath.Join(dir, "yay", "completion.cache")
+		if stat, err := os.Stat(yayCache); err == nil && time.Since(stat.ModTime()) < 7*24*time.Hour {
+			c.loadFlatCache(yayCache, stat.ModTime())
+			return
+		}
+	}
+	if dir, err := config.CachePath(); err == nil {
+		irisCache := filepath.Join(dir, "pacman_sync.cache")
+		if stat, err := os.Stat(irisCache); err == nil {
+			syncStat, sErr := os.Stat("/var/lib/pacman/sync")
+			if sErr == nil && !syncStat.ModTime().After(stat.ModTime()) {
+				c.loadFlatCache(irisCache, stat.ModTime())
+				return
+			}
+		}
+	}
+
+	go c.triggerBackgroundSyncRefresh()
+}
+
+func (c *PacmanCache) loadFlatCache(path string, modTime time.Time) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+
+	pkgs := make([]CompactPkg, 0, 30000)
+	scanner := bufio.NewScanner(f)
+	buf := make([]byte, 64*1024)
+	scanner.Buffer(buf, 1024*1024)
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		idx := strings.IndexByte(line, '\t')
+		if idx > 0 {
+			pkgs = append(pkgs, CompactPkg{Name: line[:idx], Desc: line[idx+1:]})
+		} else if line != "" {
+			pkgs = append(pkgs, CompactPkg{Name: line, Desc: "repo"})
+		}
+	}
+
+	slices.SortFunc(pkgs, func(a, b CompactPkg) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+
+	c.mu.Lock()
+	c.repoPkgs = pkgs
+	c.syncMtime = modTime
+	c.mu.Unlock()
+}
+
+func parseDesc(data []byte) (string, string) {
+	var name, desc string
+	lines := bytes.Split(data, []byte("\n"))
+	for i := 0; i < len(lines); i++ {
+		line := bytes.TrimSpace(lines[i])
+		if bytes.Equal(line, []byte("%NAME%")) && i+1 < len(lines) {
+			name = string(bytes.TrimSpace(lines[i+1]))
+			i++
+		} else if bytes.Equal(line, []byte("%DESC%")) && i+1 < len(lines) {
+			desc = string(bytes.TrimSpace(lines[i+1]))
+			i++
+		}
+		if name != "" && desc != "" {
+			break
+		}
+	}
+	return name, desc
+}
+
+func (c *PacmanCache) triggerBackgroundSyncRefresh() {
+	if !c.isRefreshing.CompareAndSwap(false, true) {
+		return
+	}
+	defer c.isRefreshing.Store(false)
+
+	syncStat, err := os.Stat("/var/lib/pacman/sync")
+	if err != nil {
+		return
+	}
+
+	files, err := filepath.Glob("/var/lib/pacman/sync/*.db")
+	if err != nil || len(files) == 0 {
+		return
+	}
+
+	pkgs := make([]CompactPkg, 0, 30000)
+	seen := make(map[string]bool)
+
+	for _, dbPath := range files {
+		f, err := os.Open(dbPath)
+		if err != nil {
+			continue
+		}
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			_ = f.Close()
+			continue
+		}
+		tr := tar.NewReader(gz)
+		var buf bytes.Buffer
+		for {
+			hdr, err := tr.Next()
+			if err != nil {
+				break
+			}
+			if !strings.HasSuffix(hdr.Name, "/desc") {
+				continue
+			}
+			buf.Reset()
+			_, _ = io.Copy(&buf, tr)
+			name, desc := parseDesc(buf.Bytes())
+			if name != "" && !seen[name] {
+				seen[name] = true
+				pkgs = append(pkgs, CompactPkg{Name: name, Desc: desc})
+			}
+		}
+		_ = gz.Close()
+		_ = f.Close()
+	}
+
+	slices.SortFunc(pkgs, func(a, b CompactPkg) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+
+	if irisCacheDir, err := config.CachePath(); err == nil {
+		_ = os.MkdirAll(irisCacheDir, 0o755)
+		irisCacheFile := filepath.Join(irisCacheDir, "pacman_sync.cache")
+
+		var outBuf bytes.Buffer
+		for _, p := range pkgs {
+			outBuf.WriteString(p.Name)
+			outBuf.WriteByte('\t')
+			outBuf.WriteString(p.Desc)
+			outBuf.WriteByte('\n')
+		}
+		_ = os.WriteFile(irisCacheFile, outBuf.Bytes(), 0o644)
+	}
+
+	c.mu.Lock()
+	c.repoPkgs = pkgs
+	c.syncMtime = syncStat.ModTime()
+	c.mu.Unlock()
+}
+
+func (c *PacmanCache) GetRepo(partial string) []spec.Suggestion {
+	if syncStat, err := os.Stat("/var/lib/pacman/sync"); err == nil {
+		c.mu.RLock()
+		needRefresh := syncStat.ModTime().After(c.syncMtime)
+		c.mu.RUnlock()
+		if needRefresh {
+			go c.triggerBackgroundSyncRefresh()
+		}
+	}
+
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return filterPrefix(c.repoPkgs, partial, "repo")
+}
+
+func detectPacmanContext(tokens []string) pkgContext {
+	pm := ""
+	if len(tokens) > 0 {
+		pm = tokens[0]
+	}
+
+	hasRepo := false
+	hasInstalled := false
+	hasFile := false
+	hasRepoName := false
+
+	for i := 1; i < len(tokens); i++ {
+		t := tokens[i]
+		if !strings.HasPrefix(t, "-") {
+			continue
+		}
+		switch {
+		case t == "-Sl":
+			hasRepoName = true
+		case t == "-S" || strings.HasPrefix(t, "-S") || t == "--sync":
+			hasRepo = true
+		case t == "-R" || strings.HasPrefix(t, "-R") || t == "--remove":
+			hasInstalled = true
+		case t == "-Q" || strings.HasPrefix(t, "-Q") || t == "--query":
+			hasInstalled = true
+		case t == "-U" || strings.HasPrefix(t, "-U") || t == "--upgrade":
+			hasFile = true
+		case t == "-D" || strings.HasPrefix(t, "-D") || t == "--database":
+			hasInstalled = true
+		case t == "-F" || strings.HasPrefix(t, "-F") || t == "--files":
+			hasRepo = true
+		}
+	}
+
+	switch {
+	case hasFile:
+		return ctxLocalFile
+	case hasRepoName:
+		return ctxRepoName
+	case hasInstalled:
+		return ctxInstalled
+	case hasRepo:
+		return ctxRepo
+	default:
+		// yay and paru search and install from repos/aur by default on bare arguments
+		if pm == "yay" || pm == "paru" {
+			return ctxRepo
+		}
+		return ctxNone
+	}
+}
+
+func staticRepoNames() []spec.Suggestion {
+	return []spec.Suggestion{
+		{Cmd: "core", Desc: "core repository", Source: "spec"},
+		{Cmd: "extra", Desc: "extra repository", Source: "spec"},
+		{Cmd: "multilib", Desc: "multilib repository", Source: "spec"},
+	}
+}
+
+func filterPrefix(pkgs []CompactPkg, partial, defaultDesc string) []spec.Suggestion {
+	if len(pkgs) == 0 {
+		return nil
+	}
+	if partial == "" {
+		limit := min(50, len(pkgs))
+		res := make([]spec.Suggestion, limit)
+		for i := range limit {
+			desc := pkgs[i].Desc
+			if desc == "" {
+				desc = defaultDesc
+			}
+			res[i] = spec.Suggestion{
+				Cmd:    pkgs[i].Name,
+				Desc:   desc,
+				Source: "spec",
+			}
+		}
+		return res
+	}
+
+	lowerPartial := strings.ToLower(partial)
+	idx, _ := slices.BinarySearchFunc(pkgs, lowerPartial, func(p CompactPkg, target string) int {
+		return strings.Compare(strings.ToLower(p.Name), target)
+	})
+
+	var results []spec.Suggestion
+	for i := idx; i < len(pkgs); i++ {
+		if strings.HasPrefix(strings.ToLower(pkgs[i].Name), lowerPartial) {
+			desc := pkgs[i].Desc
+			if desc == "" {
+				desc = defaultDesc
+			}
+			results = append(results, spec.Suggestion{
+				Cmd:    pkgs[i].Name,
+				Desc:   desc,
+				Source: "spec",
+			})
+			if len(results) >= 50 {
+				break
+			}
+		} else {
+			break
+		}
+	}
+	return results
+}
 
 func installedPackageGenerator(pm string) spec.GeneratorFunc {
 	return func(tokens []string, _ string, _ string) []spec.Suggestion {
@@ -58,6 +444,37 @@ func installedPackageGenerator(pm string) spec.GeneratorFunc {
 	}
 }
 
+func smartPacmanGenerator(pm string) spec.GeneratorFunc {
+	fallback := installedPackageGenerator(pm)
+
+	return func(tokens []string, prefix string, partial string) []spec.Suggestion {
+		if strings.HasPrefix(partial, "-") {
+			return nil
+		}
+
+		ctx := detectPacmanContext(tokens)
+		switch ctx {
+		case ctxInstalled:
+			if res := getPacmanCache().GetInstalled(partial); len(res) > 0 {
+				return res
+			}
+			return fallback(tokens, prefix, partial)
+		case ctxRepo:
+			return getPacmanCache().GetRepo(partial)
+		case ctxLocalFile:
+			return spec.FileGenerator(".pkg.tar", ".pkg.tar.zst", ".pkg.tar.xz", ".pkg.tar.gz")(tokens, prefix, partial)
+		case ctxRepoName:
+			return filterPrefix([]CompactPkg{
+				{Name: "core", Desc: "core repository"},
+				{Name: "extra", Desc: "extra repository"},
+				{Name: "multilib", Desc: "multilib repository"},
+			}, partial, "")
+		default:
+			return nil
+		}
+	}
+}
+
 func init() {
 	// pacman
 	spec.Register(&spec.Spec{
@@ -86,7 +503,7 @@ func init() {
 			{Name: "--asdeps", Description: "mark as dependency"},
 			{Name: "--asexplicit", Description: "mark as explicit"},
 		},
-		Generator: installedPackageGenerator("pacman"),
+		Generator: smartPacmanGenerator("pacman"),
 	})
 
 	// yay
@@ -112,7 +529,7 @@ func init() {
 			{Name: "--noconfirm", Description: "skip confirmations"},
 			{Name: "--needed", Description: "skip up-to-date"},
 		},
-		Generator: installedPackageGenerator("yay"),
+		Generator: smartPacmanGenerator("yay"),
 	})
 
 	// paru
@@ -131,7 +548,7 @@ func init() {
 			{Name: "--aur", Description: "AUR only"},
 			{Name: "--repo", Description: "repo only"},
 		},
-		Generator: installedPackageGenerator("paru"),
+		Generator: smartPacmanGenerator("paru"),
 	})
 
 	// apt
@@ -139,9 +556,9 @@ func init() {
 		Name:        "apt",
 		Description: "Debian/Ubuntu package manager",
 		Subcommands: []spec.Subcommand{
-			{Name: "install", Description: "install packages"},
-			{Name: "remove", Description: "remove packages", Generator: installedPackageGenerator("apt")},
-			{Name: "purge", Description: "remove + config files", Generator: installedPackageGenerator("apt")},
+			{Name: "install", Description: "install packages", Generator: aptInstallGenerator()},
+			{Name: "remove", Description: "remove packages", Generator: aptInstalledGenerator()},
+			{Name: "purge", Description: "remove + config files", Generator: aptInstalledGenerator()},
 			{Name: "autoremove", Description: "remove unused deps"},
 			{Name: "update", Description: "refresh package lists"},
 			{Name: "upgrade", Description: "upgrade installed"},
@@ -173,9 +590,9 @@ func init() {
 		Name:        "apt-get",
 		Description: "Debian/Ubuntu package manager (low-level)",
 		Subcommands: []spec.Subcommand{
-			{Name: "install", Description: "install packages"},
-			{Name: "remove", Description: "remove packages", Generator: installedPackageGenerator("apt")},
-			{Name: "purge", Description: "remove + configs", Generator: installedPackageGenerator("apt")},
+			{Name: "install", Description: "install packages", Generator: aptInstallGenerator()},
+			{Name: "remove", Description: "remove packages", Generator: aptInstalledGenerator()},
+			{Name: "purge", Description: "remove + configs", Generator: aptInstalledGenerator()},
 			{Name: "autoremove", Description: "remove unused deps"},
 			{Name: "update", Description: "refresh package lists"},
 			{Name: "upgrade", Description: "upgrade installed"},
@@ -199,8 +616,8 @@ func init() {
 		Name:        "dnf",
 		Description: "Fedora/RHEL package manager",
 		Subcommands: []spec.Subcommand{
-			{Name: "install", Description: "install packages"},
-			{Name: "remove", Description: "remove packages", Generator: installedPackageGenerator("dnf")},
+			{Name: "install", Description: "install packages", Generator: dnfInstallGenerator()},
+			{Name: "remove", Description: "remove packages", Generator: dnfInstalledGenerator("dnf")},
 			{Name: "update", Description: "update packages"},
 			{Name: "upgrade", Description: "upgrade system"},
 			{Name: "search", Description: "search packages"},
@@ -230,8 +647,8 @@ func init() {
 		Name:        "yum",
 		Description: "RHEL/CentOS package manager (legacy)",
 		Subcommands: []spec.Subcommand{
-			{Name: "install", Description: "install packages"},
-			{Name: "remove", Description: "remove packages", Generator: installedPackageGenerator("yum")},
+			{Name: "install", Description: "install packages", Generator: dnfInstallGenerator()},
+			{Name: "remove", Description: "remove packages", Generator: dnfInstalledGenerator("yum")},
 			{Name: "update", Description: "update packages"},
 			{Name: "search", Description: "search packages"},
 			{Name: "info", Description: "show package info"},
@@ -250,9 +667,9 @@ func init() {
 		Name:        "brew",
 		Description: "Homebrew package manager",
 		Subcommands: []spec.Subcommand{
-			{Name: "install", Description: "install formula/cask"},
-			{Name: "uninstall", Description: "remove formula", Generator: installedPackageGenerator("brew")},
-			{Name: "reinstall", Description: "reinstall formula", Generator: installedPackageGenerator("brew")},
+			{Name: "install", Description: "install formula/cask", Generator: brewInstallGenerator()},
+			{Name: "uninstall", Description: "remove formula", Generator: brewInstalledGenerator()},
+			{Name: "reinstall", Description: "reinstall formula", Generator: brewInstalledGenerator()},
 			{Name: "update", Description: "update Homebrew"},
 			{Name: "upgrade", Description: "upgrade packages"},
 			{Name: "search", Description: "search formulas"},
@@ -270,14 +687,14 @@ func init() {
 				{Name: "list", Description: "list services"},
 			}},
 			{Name: "cask", Description: "manage GUI apps", Subcommands: []spec.Subcommand{
-				{Name: "install", Description: "install cask"},
-				{Name: "uninstall", Description: "remove cask"},
+				{Name: "install", Description: "install cask", Generator: brewInstallGenerator()},
+				{Name: "uninstall", Description: "remove cask", Generator: brewInstalledGenerator()},
 				{Name: "list", Description: "list casks"},
 			}},
-			{Name: "pin", Description: "pin formula version", Generator: installedPackageGenerator("brew")},
-			{Name: "unpin", Description: "unpin formula", Generator: installedPackageGenerator("brew")},
-			{Name: "link", Description: "create symlinks", Generator: installedPackageGenerator("brew")},
-			{Name: "unlink", Description: "remove symlinks", Generator: installedPackageGenerator("brew")},
+			{Name: "pin", Description: "pin formula version", Generator: brewInstalledGenerator()},
+			{Name: "unpin", Description: "unpin formula", Generator: brewInstalledGenerator()},
+			{Name: "link", Description: "create symlinks", Generator: brewInstalledGenerator()},
+			{Name: "unlink", Description: "remove symlinks", Generator: brewInstalledGenerator()},
 		},
 		Options: []spec.Option{
 			{Name: "--cask", Description: "target GUI app"},

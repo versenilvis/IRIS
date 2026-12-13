@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -24,6 +25,17 @@ var (
 	irisBin   string
 	errBuild  error
 )
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if irisBin != "" {
+		if err := os.RemoveAll(filepath.Dir(irisBin)); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
 
 // binary builds iris once per run. The tests drive the real wrapper, so there
 // is no substitute for the actual binary.
@@ -75,7 +87,7 @@ func registerSourcesAsInputs(t *testing.T) {
 			}
 			return nil
 		}
-		if strings.HasSuffix(path, ".go") {
+		if strings.HasSuffix(path, ".go") || d.Name() == "go.mod" || d.Name() == "go.sum" {
 			_, _ = os.ReadFile(path)
 		}
 		return nil
@@ -107,10 +119,10 @@ func start(t *testing.T, extraEnv ...string) *tuitest.Terminal {
 }
 
 func startIn(t *testing.T, home string, extraEnv ...string) *tuitest.Terminal {
-	return startInShell(t, home, "zsh", extraEnv...)
+	return startInShell(t, "zsh", home, extraEnv...)
 }
 
-func startInShell(t *testing.T, home, shellName string, extraEnv ...string) *tuitest.Terminal {
+func startInShell(t *testing.T, shellName, home string, extraEnv ...string) *tuitest.Terminal {
 	return startInDirShell(t, home, home, shellName, extraEnv...)
 }
 
@@ -165,16 +177,13 @@ func startInDirShell(t *testing.T, home, workDir, shellName string, extraEnv ...
 		}
 	}
 
-	cacheDir := filepath.Join(os.TempDir(), "iris-tui-cache")
-	_ = os.MkdirAll(cacheDir, 0o755)
-
 	binDir := filepath.Dir(bin)
 	env := []string{
 		"HOME=" + home,
 		"ZDOTDIR=" + home,
 		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
 		"XDG_DATA_HOME=" + filepath.Join(home, ".local/share"),
-		"XDG_CACHE_HOME=" + cacheDir,
+		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"), "IRIS_UPDATER_CHECK_ON_STARTUP=false",
 		"SHELL=" + shellBin,
 		"IRIS_ACTIVE_SHELL=" + shellName,
 		"PATH=" + binDir + ":" + os.Getenv("PATH"),
@@ -189,8 +198,8 @@ func startInDirShell(t *testing.T, home, workDir, shellName string, extraEnv ...
 		tuitest.WithDir(workDir),
 	)
 
-	if err := term.WaitForText(">", 20*time.Second); err != nil {
-		t.Fatalf("iris never reached a prompt in %s: %v\n%s", shellName, err, term.Snapshot())
+	if err := term.WaitForText(strings.TrimSpace(prompt), 5*time.Second); err != nil {
+		t.Fatalf("iris never reached a prompt: %v\n%s", err, term.Snapshot())
 	}
 	return term
 }
@@ -207,12 +216,10 @@ func screen(term *tuitest.Terminal) string {
 	}
 	return strings.Join(lines, "\n")
 }
-
-func TestIrisStartsAndShowsAPrompt(t *testing.T) {
-	term := start(t)
-	defer func() { _ = term.Close() }()
-
-	if got := screen(term); !strings.Contains(got, ">") {
-		t.Fatalf("no prompt on screen:\n%s", got)
+func isolateZshConfig(t *testing.T, home string) {
+	t.Helper()
+	// The runner's global zshrc can stop at an interactive compinit prompt.
+	if err := os.WriteFile(filepath.Join(home, ".zshenv"), []byte("unsetopt GLOBAL_RCS\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

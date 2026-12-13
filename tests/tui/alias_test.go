@@ -21,7 +21,6 @@ func TestLiveShellAliasesReceivedOverIPC(t *testing.T) {
 	}
 
 	term := startIn(t, home)
-	defer func() { _ = term.Close() }()
 
 	if err := term.Type("mydynamicc"); err != nil {
 		t.Fatal(err)

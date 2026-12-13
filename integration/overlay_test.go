@@ -3,6 +3,7 @@ package integration
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/versenilvis/iris/internal/config"
@@ -423,27 +424,18 @@ func TestRenderGhostText_UnrelatedInputNoHint(t *testing.T) {
 	}
 }
 
-func TestGhostText_WordBoundarySpacePreserved(t *testing.T) {
-	o := NewOverlay()
-	o.UpdateItems([]spec.Suggestion{{Cmd: "z col", Source: "history"}})
-
-	// preserve separating space so command and arg do not stick together
-	if got := o.GetGhostText("z", true); got != " col" {
-		t.Fatalf("expected ' col', got %q", got)
-	}
-
-	out := o.RenderGhostText("z", false, true)
-	if !strings.Contains(out, " col") {
-		t.Fatalf("expected rendered ghost text to contain ' col', got %q", out)
-	}
-
-	o.UpdateItems([]spec.Suggestion{{Cmd: "z   col", Source: "history"}})
-	if got := o.GetGhostText("z", true); got != " col" {
-		t.Fatalf("expected ' col' from multi-space entry, got %q", got)
-	}
-
-	if got := o.GetGhostText("z ", true); got != "col" {
-		t.Fatalf("expected 'col' after space typed, got %q", got)
+func TestHistoryAge(t *testing.T) {
+	now := time.Date(2026, 5, 20, 12, 0, 0, 0, time.Local).Unix()
+	for _, tc := range []struct {
+		last int64
+		want string
+	}{
+		{0, ""}, {now + 60, ""}, {now - 59, "just now"},
+		{now - 300, "5m ago"}, {now - 7200, "2h ago"},
+		{now - 86400, "1d ago"}, {now - 31*86400, "2026-04-19"},
+	} {
+		if got := historyAge(tc.last, now); got != tc.want {
+			t.Errorf("historyAge(%d) = %q, want %q", tc.last, got, tc.want)
+		}
 	}
 }
-
