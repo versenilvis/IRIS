@@ -61,18 +61,29 @@ func shellDelta(path, name string, prev shellCursor) ([]scoring.HistoryEntry, sh
 	reader := io.NewSectionReader(f, offset, next.Size-offset)
 	scanner := bufio.NewScanner(io.TeeReader(reader, digest))
 	scanner.Buffer(nil, 4*1024*1024)
+	// A concurrent shell write can stop mid-line or between continuation lines.
+	// Revisit that tail when the next append arrives.
+	var complete byte
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		advance, token, scanErr := bufio.ScanLines(data, atEOF)
+		if advance > 0 {
+			complete = 0
+			if data[advance-1] != '\n' {
+				return advance, nil, scanErr
+			}
+			switch {
+			case name == "zsh" && bytes.HasSuffix(token, []byte("\\")):
+			case name == "bash" && bytes.HasPrefix(token, []byte("#")):
+			case name == "fish" && bytes.HasPrefix(token, []byte("- cmd: ")):
+			default:
+				complete = 1
+			}
+		}
+		return advance, token, scanErr
+	})
 	entries := readShellHistory(scanner, name)
 	if err = scanner.Err(); err != nil {
 		return nil, prev, err
-	}
-	var end [2]byte
-	n := min(next.Size, int64(len(end)))
-	if _, err = f.ReadAt(end[:n], next.Size-n); err != nil {
-		return nil, prev, err
-	}
-	var complete byte
-	if n > 0 && end[n-1] == '\n' && (n < 2 || end[n-2] != '\\') {
-		complete = 1
 	}
 	next.Digest = digest.Sum([]byte{complete})
 	return entries, next, nil

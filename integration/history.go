@@ -232,7 +232,10 @@ func zshHistoryEntry(scanner *bufio.Scanner, line string) string {
 	}
 	// Zsh adds one backslash for each embedded newline, even after a literal backslash.
 	var entry strings.Builder
-	for strings.HasSuffix(line, "\\") && scanner.Scan() {
+	for strings.HasSuffix(line, "\\") {
+		if !scanner.Scan() {
+			return ""
+		}
 		entry.WriteString(line[:len(line)-1])
 		entry.WriteByte('\n')
 		line = scanner.Text()

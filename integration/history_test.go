@@ -399,8 +399,10 @@ func TestShellDelta(t *testing.T) {
 		content string
 		want    []string
 	}{
-		{"one\n", []string{"one"}},
-		{"one\ntwo\\\nthree\n", []string{"two\nthree"}},
+		{"one\ntw", []string{"one"}},
+		{"one\ntwo\\\n", []string{"one"}},
+		{"one\ntwo\\\nthree\n", []string{"one", "two\nthree"}},
+		{"one\ntwo\\\nthree\nfour\n", []string{"four"}},
 		{"rewritten\nwith more text\n", []string{"rewritten", "with more text"}},
 		{"short\n", []string{"short"}},
 		{"first\n" + padding + "\n", []string{"first", padding}},
