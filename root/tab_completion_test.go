@@ -105,3 +105,17 @@ func TestSanitizePTYText(t *testing.T) {
 		t.Errorf("applyTabCompletion must strip CR/LF controls, got %q", gotBuf)
 	}
 }
+
+func TestHistoryPreviewRequiresBracketedPaste(t *testing.T) {
+	selected := spec.Suggestion{Cmd: "echo first\r\n\tsecond\x1b[201~\x03"}
+	got, _, _ := applyTabCompletion("", 0, selected, "history")
+	if got != "echo first\n\tsecond[201~" {
+		t.Fatalf("unexpected history text %q", got)
+	}
+	if seq := replaceInput("zsh", "", got, 0, false); seq != nil {
+		t.Fatalf("sent multiline preview without paste support: %q", seq)
+	}
+	if seq := replaceInput("zsh", "", got, 0, true); string(seq) != "\x15"+pasteStart+got+pasteEnd {
+		t.Fatalf("unexpected history paste %q", seq)
+	}
+}

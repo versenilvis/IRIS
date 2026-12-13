@@ -70,7 +70,7 @@ func MergeResults(query string, mode string) []spec.Suggestion {
 			}
 
 			addSuggestion(spec.Suggestion{
-				Cmd:        h.Cmd,
+				Cmd:        historyText(h.Cmd),
 				Desc:       h.Source,
 				Icon:       icon,
 				Source:     h.Source,
@@ -144,7 +144,7 @@ func MergeResults(query string, mode string) []spec.Suggestion {
 		if len(tokens) > 0 {
 			rootCmd = tokens[0]
 		}
-		
+
 		ctxTimeout, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
 		store, _ := scoring.GetFrecencyStore()

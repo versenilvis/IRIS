@@ -36,11 +36,10 @@ var (
 )
 
 func RecordSessionCommand(cmd string) {
-	cmd = strings.TrimSpace(cmd)
-	if cmd == "" {
+	if strings.TrimSpace(cmd) == "" {
 		return
 	}
-	cmd = sanitizeUTF8(cmd)
+	cmd = normalizeHistoryCommand(cmd)
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -67,7 +66,13 @@ func init() {
 	sourceMapCache = make(map[string]string)
 }
 
-func sanitizeUTF8(s string) string {
+func normalizeHistoryCommand(s string) string {
+	// Preserve spaces on the last command line, including escaped trailing spaces.
+	end := len(strings.TrimRight(s, " \t\r\n"))
+	if i := strings.IndexAny(s[end:], "\r\n"); i >= 0 {
+		s = s[:end+i]
+	}
+
 	if utf8.ValidString(s) {
 		return s
 	}
@@ -106,9 +111,7 @@ func loadAtuinCmds() ([]string, error) {
 		if err := rows.Scan(&cmd); err != nil {
 			continue
 		}
-		cmd = strings.TrimSpace(sanitizeUTF8(cmd))
-		cmd = strings.ReplaceAll(cmd, "\n", " ")
-		cmd = strings.ReplaceAll(cmd, "\r", "")
+		cmd = normalizeHistoryCommand(cmd)
 		if cmd != "" && !seen[cmd] {
 			seen[cmd] = true
 			cmds = append(cmds, cmd)
@@ -119,6 +122,28 @@ func loadAtuinCmds() ([]string, error) {
 		cmds[i], cmds[j] = cmds[j], cmds[i]
 	}
 	return cmds, rows.Err()
+}
+
+var fishHistoryEscapes = strings.NewReplacer(`\\`, `\`, `\n`, "\n")
+
+func zshHistoryEntry(scanner *bufio.Scanner, line string) string {
+	if strings.HasPrefix(line, ": ") {
+		if _, command, ok := strings.Cut(line, ";"); ok {
+			line = command
+		}
+	}
+	if !strings.HasSuffix(line, "\\") {
+		return line
+	}
+	// Zsh adds one backslash for each embedded newline, even after a literal backslash.
+	var entry strings.Builder
+	for strings.HasSuffix(line, "\\") && scanner.Scan() {
+		entry.WriteString(line[:len(line)-1])
+		entry.WriteByte('\n')
+		line = scanner.Text()
+	}
+	entry.WriteString(line)
+	return entry.String()
 }
 
 func SearchHistory(query string, aliases map[string]string) ([]HistResult, error) {
@@ -202,15 +227,13 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 		} else {
 			if file != nil {
 				scanner := bufio.NewScanner(file)
+				scanner.Buffer(nil, 4*1024*1024)
 				for scanner.Scan() {
 					line := scanner.Text()
 					cmd := line
 
 					if shellName == "zsh" {
-						parts := strings.SplitN(line, ";", 2)
-						if len(parts) == 2 {
-							cmd = parts[1]
-						}
+						cmd = zshHistoryEntry(scanner, line)
 					} else if shellName == "bash" {
 						if strings.HasPrefix(line, "#") && len(line) > 1 {
 							isTimestamp := true
@@ -226,15 +249,14 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 						}
 					} else if shellName == "fish" {
 						if after, ok := strings.CutPrefix(line, "- cmd: "); ok {
-							cmd = after
+							cmd = fishHistoryEscapes.Replace(after)
 						} else {
 							continue
 						}
 					}
 
-					cmd = strings.TrimSpace(cmd)
-					if cmd != "" {
-						cmd = sanitizeUTF8(cmd)
+					if strings.TrimSpace(cmd) != "" {
+						cmd = normalizeHistoryCommand(cmd)
 						allCmds = append(allCmds, cmd)
 					}
 				}

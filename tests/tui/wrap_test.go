@@ -23,11 +23,16 @@ func seedHistory(t *testing.T, home, prefix string) {
 	}
 }
 
-func startWithHistory(t *testing.T, prefix string) *tuitest.Terminal {
+func startWithHistory(t *testing.T, prefix, extraRC string) *tuitest.Terminal {
 	t.Helper()
 	home := t.TempDir()
 	for _, sub := range []string{".config/iris", ".local/share/iris", ".cache"} {
 		if err := os.MkdirAll(filepath.Join(home, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if extraRC != "" {
+		if err := os.WriteFile(filepath.Join(home, ".zshrc.extra"), []byte(extraRC), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -46,7 +51,7 @@ func startWithHistory(t *testing.T, prefix string) *tuitest.Terminal {
 // position does not cover is left on screen.
 func TestBoxStaysWholeWhenTheCommandWraps(t *testing.T) {
 	prefix := "echo " + strings.Repeat("z", 300) + " "
-	term := startWithHistory(t, prefix)
+	term := startWithHistory(t, prefix, "")
 
 	if err := term.Type(prefix[:40]); err != nil {
 		t.Fatal(err)
@@ -78,4 +83,64 @@ func TestBoxStaysWholeWhenTheCommandWraps(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertBoxIntact(t, term, 5, "back to one row")
+}
+
+func TestHistoryPasteNavigation(t *testing.T) {
+	const prompt = "project main\n> "
+	t.Setenv("IRIS_TUI_PROMPT", prompt)
+	// A shell plugin can delay the paste until after the menu would normally draw.
+	term := startWithHistory(t, "echo ", `
+_slow_paste() {
+  sleep 0.05
+  zle .bracketed-paste
+}
+zle -N bracketed-paste _slow_paste
+`)
+	long := ": " + strings.Repeat("q", cols+20)
+	paste := "echo first\n  echo second\n" + long
+	for _, key := range []tuitest.Key{tuitest.Key("\x1b[200~" + paste + "\n\x1b[201~"), "\r"} {
+		if err := term.SendKeys(key); err != nil {
+			t.Fatal(err)
+		}
+		if err := term.WaitStable(2 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wrapped := strings.Replace(paste, long, long[:cols]+"\n"+long[cols:], 1)
+	for i, step := range []struct {
+		key  tuitest.Key
+		want string
+	}{
+		{tuitest.Up, wrapped},
+		{tuitest.Up, "echo foxtrot"},
+		{tuitest.Down, wrapped},
+		{tuitest.Tab, wrapped},
+	} {
+		if err := term.SendKeys(step.key); err != nil {
+			t.Fatal(err)
+		}
+		if err := term.WaitStable(2 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		got := screen(term)
+		parts := strings.Split(got, prompt)
+		if len(parts) != 3 || !strings.HasPrefix(parts[2], step.want) {
+			t.Fatalf("broken history preview at step %d:\n%s", i, got)
+		}
+		if step.key == tuitest.Tab {
+			if parts[2] != wrapped {
+				t.Fatalf("Tab left stale output:\n%s", got)
+			}
+			continue
+		}
+		assertBoxIntact(t, term, 5, "after navigating")
+		if col, want := findBox(term).col, len(long)%cols; col != want {
+			t.Fatalf("step %d: menu at column %d, want initial column %d", i, col, want)
+		}
+		input, menu, _ := strings.Cut(parts[2], "╭")
+		if strings.TrimRight(input, " \n") != step.want || strings.Count(got, "╭") != 1 ||
+			strings.Count(got, "│") != 10 || !strings.Contains(menu, "echo first ↵   echo second ↵") {
+			t.Fatalf("broken menu at step %d:\n%s", i, got)
+		}
+	}
 }

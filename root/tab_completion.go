@@ -35,6 +35,9 @@ func joinMultilineCommand(pending, line string) string {
 }
 
 func applyTabCompletion(naiveBuffer string, cursorOffset int, selected spec.Suggestion, mode string) (string, int, string) {
+	if mode == "history" {
+		return historyText(selected.Cmd), 0, ""
+	}
 	safeCmd := sanitizePTYText(selected.Cmd)
 	if mode != "spec" {
 		return safeCmd, 0, ""
