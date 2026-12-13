@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
@@ -696,6 +697,25 @@ func renderMatchedTitle(title, typed string, selected bool, w int) string {
 	return match.Render(highlighted) + base.Render(rest)
 }
 
+func historyAge(lastUsed, now int64) string {
+	if lastUsed <= 0 || lastUsed > now {
+		return ""
+	}
+	seconds := now - lastUsed
+	switch {
+	case seconds < 60:
+		return "just now"
+	case seconds < 3600:
+		return fmt.Sprintf("%dm ago", seconds/60)
+	case seconds < 86400:
+		return fmt.Sprintf("%dh ago", seconds/3600)
+	case seconds < 30*86400:
+		return fmt.Sprintf("%dd ago", seconds/86400)
+	default:
+		return time.Unix(lastUsed, 0).Format("2006-01-02")
+	}
+}
+
 func (o *Overlay) Render() string {
 	return o.draw()
 }
@@ -865,6 +885,7 @@ func (o *Overlay) draw() string {
 	}
 	titleW = titleW - padGap - descW
 
+	now := time.Now().Unix()
 	for i := start; i < end; i++ {
 		s.WriteString(ansi.RestoreCursor)
 		s.WriteString(ansi.CursorDown(inputBelow + (i - start) + 2))
@@ -904,8 +925,11 @@ func (o *Overlay) draw() string {
 		}
 
 		var desc string
+		age := historyAge(it.LastUsedUnix, now)
 		if isClassic {
-			if it.Icon == "alias" {
+			if age != "" {
+				desc = bg.Foreground(lipgloss.Color(descColor)).Render(fixedWidth(it.Desc, descW-len(age)) + age)
+			} else if it.Icon == "alias" {
 				desc = bg.Foreground(lipgloss.Color(descColor)).Render(fixedWidth("alias: "+it.Desc, descW))
 			} else {
 				desc = bg.Foreground(lipgloss.Color(descColor)).Render(fixedWidth(it.Desc, descW))
@@ -921,24 +945,21 @@ func (o *Overlay) draw() string {
 				tw := lipgloss.Width(tag)
 				rem := max(descW-tw-1, 0)
 				desc = tag + bg.Render(" ") + bg.Foreground(lipgloss.Color(descColor)).Render(fixedWidth(it.Desc, rem))
-			case "atuin":
-				boxStyle := lipgloss.NewStyle().Background(lipgloss.Color(t.Alias)).Foreground(lipgloss.Color(t.AliasSel))
-				if selected {
-					boxStyle = lipgloss.NewStyle().Background(lipgloss.Color(t.AliasSel)).Foreground(lipgloss.Color(t.SelText)).Bold(true)
+			case "history", "atuin":
+				tagBG, tagFG := t.History, t.HistorySel
+				if it.Icon == "atuin" {
+					tagBG, tagFG = t.Alias, t.AliasSel
+					if age == "" {
+						age = "atuin history"
+					}
 				}
-				tag := boxStyle.Render(" atuin ")
-				tw := lipgloss.Width(tag)
-				rem := max(descW-tw-1, 0)
-				desc = tag + bg.Render(" ") + bg.Foreground(lipgloss.Color(descColor)).Render(fixedWidth("atuin history", rem))
-			case "history":
-				boxStyle := lipgloss.NewStyle().Background(lipgloss.Color(t.History)).Foreground(lipgloss.Color(t.HistorySel))
+				boxStyle := lipgloss.NewStyle().Background(lipgloss.Color(tagBG)).Foreground(lipgloss.Color(tagFG))
 				if selected {
-					boxStyle = lipgloss.NewStyle().Background(lipgloss.Color(t.HistorySel)).Foreground(lipgloss.Color(t.SelText)).Bold(true)
+					boxStyle = lipgloss.NewStyle().Background(lipgloss.Color(tagFG)).Foreground(lipgloss.Color(t.SelText)).Bold(true)
 				}
-				tag := boxStyle.Render(" history ")
-				tw := lipgloss.Width(tag)
-				rem := max(descW-tw, 0)
-				desc = tag + bg.Render(strings.Repeat(" ", rem))
+				tag := boxStyle.Render(" " + it.Icon + " ")
+				remaining := descW - lipgloss.Width(tag)
+				desc = tag + bg.Foreground(lipgloss.Color(descColor)).Render(fmt.Sprintf("%*s", remaining, age))
 			case "system":
 				boxStyle := lipgloss.NewStyle().Background(lipgloss.Color(t.Sys)).Foreground(lipgloss.Color(t.SysSel))
 				if selected {

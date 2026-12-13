@@ -138,6 +138,9 @@ zle -N bracketed-paste _slow_paste
 			t.Fatalf("step %d: menu at column %d, want initial column %d", i, col, want)
 		}
 		input, menu, _ := strings.Cut(parts[2], "╭")
+		if !strings.Contains(menu, "just now") || !strings.Contains(menu, time.Unix(1700000000, 0).Format("2006-01-02")) {
+			t.Fatalf("missing session or Zsh history timestamp:\n%s", menu)
+		}
 		if strings.TrimRight(input, " \n") != step.want || strings.Count(got, "╭") != 1 ||
 			strings.Count(got, "│") != 10 || !strings.Contains(menu, "echo first ↵   echo second ↵") {
 			t.Fatalf("broken menu at step %d:\n%s", i, got)

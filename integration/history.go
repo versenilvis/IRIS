@@ -32,7 +32,7 @@ var (
 	shellPosition    shellCursor
 	nextVersionCheck time.Time
 	importPending    bool
-	sessionHistory   []string
+	sessionHistory   []scoring.HistoryEntry
 	sessionHistoryMu sync.Mutex
 
 	historyCache *historyIndex
@@ -40,7 +40,7 @@ var (
 	lastModTime  int64
 	lastHistFile string
 
-	atuinCmds     []string
+	atuinCmds     []scoring.HistoryEntry
 	atuinLastMod  int64
 	lastAtuinMode int = -1
 )
@@ -66,11 +66,12 @@ func RecordSessionCommand(cmd string) {
 	mu.Lock()
 	defer mu.Unlock()
 
+	entry := scoring.HistoryEntry{Cmd: cmd, RanAtNS: time.Now().UnixNano()}
 	if historyStore != nil {
 		persistCommand(historyStore, cmd)
 	}
 	if historyStore != nil && historyCache != nil && lastAtuinMode == 0 {
-		historyCache.place(cmd, time.Now().UnixNano(), "session", historyPartial)
+		historyCache.place(cmd, entry.RanAtNS, "session", historyPartial)
 	} else {
 		historyCache = nil
 	}
@@ -78,10 +79,11 @@ func RecordSessionCommand(cmd string) {
 	sessionHistoryMu.Lock()
 	defer sessionHistoryMu.Unlock()
 
-	if len(sessionHistory) > 0 && sessionHistory[len(sessionHistory)-1] == cmd {
+	if len(sessionHistory) > 0 && sessionHistory[len(sessionHistory)-1].Cmd == cmd {
+		sessionHistory[len(sessionHistory)-1] = entry
 		return
 	}
-	sessionHistory = append(sessionHistory, cmd)
+	sessionHistory = append(sessionHistory, entry)
 }
 
 func persistCommand(store *scoring.FrecencyStore, cmd string) {
@@ -103,11 +105,12 @@ func persistCommand(store *scoring.FrecencyStore, cmd string) {
 }
 
 type HistResult struct {
-	ID         int
-	Cmd        string
-	FuzzyScore int
-	Source     string
-	Tier       int
+	LastUsedUnix int64
+	ID           int
+	Cmd          string
+	FuzzyScore   int
+	Source       string
+	Tier         int
 }
 
 func normalizeHistoryCommand(s string) string {
@@ -131,7 +134,7 @@ func normalizeHistoryCommand(s string) string {
 	return result.String()
 }
 
-func loadAtuinCmds() ([]string, error) {
+func loadAtuinCmds() ([]scoring.HistoryEntry, error) {
 	dbPath, err := config.AtuinDBPath()
 	if err != nil {
 		return nil, err
@@ -142,23 +145,23 @@ func loadAtuinCmds() ([]string, error) {
 	}
 	defer db.Close()
 
-	rows, err := db.QueryContext(context.Background(), `SELECT command FROM history WHERE deleted_at IS NULL ORDER BY timestamp DESC LIMIT 10000`)
+	rows, err := db.QueryContext(context.Background(), `SELECT command, timestamp FROM history WHERE deleted_at IS NULL ORDER BY timestamp DESC LIMIT 10000`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
 	seen := make(map[string]bool)
-	var cmds []string
+	var cmds []scoring.HistoryEntry
 	for rows.Next() {
-		var cmd string
-		if err := rows.Scan(&cmd); err != nil {
+		var entry scoring.HistoryEntry
+		if err := rows.Scan(&entry.Cmd, &entry.RanAtNS); err != nil {
 			continue
 		}
-		cmd = normalizeHistoryCommand(cmd)
-		if cmd != "" && !seen[cmd] {
-			seen[cmd] = true
-			cmds = append(cmds, cmd)
+		entry.Cmd = normalizeHistoryCommand(entry.Cmd)
+		if entry.Cmd != "" && !seen[entry.Cmd] {
+			seen[entry.Cmd] = true
+			cmds = append(cmds, entry)
 		}
 	}
 	// reverse array to be oldest-first
@@ -292,7 +295,7 @@ func importShell(ctx context.Context, path, name string) ([]scoring.HistoryEntry
 		return nil, err
 	}
 	if historyCache != nil {
-		entries = slices.DeleteFunc(entries, func(e scoring.HistoryEntry) bool { return historyCache.sources[e.Cmd] == "session" })
+		entries = slices.DeleteFunc(entries, func(e scoring.HistoryEntry) bool { return historyCache.meta[e.Cmd].source == "session" })
 	}
 	var checkpoint *scoring.ShellOffset
 	changed := next.Size != shellPosition.Size || next.Modified != shellPosition.Modified || next.FileID != shellPosition.FileID
@@ -307,56 +310,77 @@ func importShell(ctx context.Context, path, name string) ([]scoring.HistoryEntry
 	return nil, nil
 }
 
+type historyMeta struct {
+	source  string
+	ranAtNS int64
+}
+
 type historyIndex struct {
 	commands []string
-	times    []int64
+	meta     map[string]historyMeta
 	ids      map[string]int
-	sources  map[string]string
 	searcher *fuzzy.Searcher
 }
 
-func newHistoryIndex(entries []scoring.HistoryEntry, session, atuin []string, atuinMode int, persistent bool) *historyIndex {
+func (idx *historyIndex) result(cmd string, score int) HistResult {
+	meta := idx.meta[cmd]
+	return HistResult{
+		ID:           idx.ids[cmd],
+		Cmd:          cmd,
+		FuzzyScore:   score,
+		Source:       meta.source,
+		LastUsedUnix: meta.ranAtNS / int64(time.Second),
+	}
+}
+
+func newHistoryIndex(entries, session, atuin []scoring.HistoryEntry, atuinMode int, persistent bool) *historyIndex {
 	idx := &historyIndex{
 		commands: make([]string, 0, len(entries)),
-		times:    make([]int64, 0, len(entries)),
+		meta:     make(map[string]historyMeta, len(entries)),
 		ids:      make(map[string]int, len(entries)),
-		sources:  make(map[string]string, len(entries)),
 	}
-	add := func(cmd, source string, ts int64) {
-		if _, ok := idx.sources[cmd]; ok {
-			return
+	add := func(entry scoring.HistoryEntry, source string) {
+		meta, ok := idx.meta[entry.Cmd]
+		if !ok {
+			idx.commands = append(idx.commands, entry.Cmd)
+			meta.source = source
 		}
-		idx.sources[cmd] = source
-		idx.commands = append(idx.commands, cmd)
-		idx.times = append(idx.times, ts)
+		if source == "atuin" {
+			meta.source = source
+		}
+		meta.ranAtNS = max(meta.ranAtNS, entry.RanAtNS)
+		idx.meta[entry.Cmd] = meta
 	}
 
 	// A persisted session command keeps its database position across terminals.
 	var persisted map[string]bool
 	if persistent && atuinMode == 0 && len(session) > 0 {
-		persisted = make(map[string]bool, len(entries))
+		persisted = make(map[string]bool, len(session))
+		for _, entry := range session {
+			persisted[entry.Cmd] = false
+		}
 		for _, entry := range entries {
-			persisted[entry.Cmd] = true
+			if _, ok := persisted[entry.Cmd]; ok {
+				persisted[entry.Cmd] = true
+			}
 		}
 	}
-	for _, cmd := range slices.Backward(session) {
-		if !persisted[cmd] {
-			add(cmd, "session", time.Now().UnixNano())
+	for _, entry := range slices.Backward(session) {
+		if !persisted[entry.Cmd] {
+			add(entry, "session")
 		}
 	}
 	if atuinMode > 0 {
-		for _, cmd := range slices.Backward(atuin) {
-			add(cmd, "atuin", 0)
-			idx.sources[cmd] = "atuin"
+		for _, entry := range slices.Backward(atuin) {
+			add(entry, "atuin")
 		}
 	}
 	for _, entry := range entries {
-		add(entry.Cmd, "history", entry.RanAtNS)
-	}
-	for _, cmd := range session {
-		if idx.sources[cmd] == "history" {
-			idx.sources[cmd] = "session"
+		source := "history"
+		if persisted[entry.Cmd] {
+			source = "session"
 		}
+		add(entry, source)
 	}
 	for i, cmd := range idx.commands {
 		idx.ids[cmd] = len(idx.commands) - i
@@ -520,11 +544,7 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 
 		for i := range limit {
 			cmd := historyCache.commands[i]
-			results = append(results, HistResult{
-				ID:     historyCache.ids[cmd],
-				Cmd:    cmd,
-				Source: historyCache.sources[cmd],
-			})
+			results = append(results, historyCache.result(cmd, 0))
 		}
 		return results, nil
 	}
@@ -585,12 +605,7 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 			}
 
 			seenCmds[cmd] = true
-			results = append(results, HistResult{
-				ID:         historyCache.ids[cmd],
-				Cmd:        cmd,
-				FuzzyScore: 10000,
-				Source:     historyCache.sources[cmd],
-			})
+			results = append(results, historyCache.result(cmd, 10000))
 			strictMatches++
 			if strictMatches >= 200 {
 				break
@@ -613,12 +628,7 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 			}
 
 			seenCmds[m.Str] = true
-			results = append(results, HistResult{
-				ID:         historyCache.ids[m.Str],
-				Cmd:        m.Str,
-				FuzzyScore: m.Score,
-				Source:     historyCache.sources[m.Str],
-			})
+			results = append(results, historyCache.result(m.Str, m.Score))
 		}
 	}
 
@@ -634,12 +644,7 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 			cmdLow := strings.ToLower(cmd)
 			if cmdLow == altQLow || strings.HasPrefix(cmdLow, altQLow+" ") || (strings.Contains(altQLow, " ") && strings.HasPrefix(cmdLow, altQLow)) {
 				seenCmds[cmd] = true
-				results = append(results, HistResult{
-					ID:         historyCache.ids[cmd],
-					Cmd:        cmd,
-					FuzzyScore: 10000,
-					Source:     historyCache.sources[cmd],
-				})
+				results = append(results, historyCache.result(cmd, 10000))
 			}
 		}
 	}

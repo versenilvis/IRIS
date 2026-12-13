@@ -221,7 +221,7 @@ func TestHistorySurvivesShellDeletionAndSyncsTerminals(t *testing.T) {
 		SetHistoryStore(nil)
 		sessionHistory = oldSession
 	})
-	check := func(want ...string) {
+	check := func(want ...string) []HistResult {
 		t.Helper()
 		results, err := SearchHistory("", nil)
 		if err != nil {
@@ -234,21 +234,36 @@ func TestHistorySurvivesShellDeletionAndSyncsTerminals(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Fatalf("got %q, want %q", got, want)
 		}
+		return results
 	}
-	check("echo imported", "echo first")
+	initial := check("echo imported", "echo first")
+	if initial[0].LastUsedUnix != 0 {
+		t.Fatal("undated import received a timestamp")
+	}
+	start := time.Now().Unix()
 	RecordSessionCommand("echo first")
 	if err := os.Remove(file); err != nil {
 		t.Fatal(err)
 	}
 	sessionHistory = nil
 	SetHistoryStore(open())
-	check("echo first", "echo imported")
+	reopened := check("echo first", "echo imported")
+	if reopened[0].LastUsedUnix < start || reopened[1].LastUsedUnix != 0 {
+		t.Fatalf("wrong times after reopen: %+v", reopened)
+	}
 	RecordSessionCommand("echo local")
 	check("echo local", "echo first", "echo imported")
 	if err := first.RecordHistory(t.Context(), "echo imported"); err != nil {
 		t.Fatal(err)
 	}
-	check("echo imported", "echo local", "echo first")
+	synced := check("echo imported", "echo local", "echo first")
+	if synced[0].LastUsedUnix < start {
+		t.Fatal("missing execution time from another terminal")
+	}
+	matches, err := SearchHistory("imported", nil)
+	if err != nil || len(matches) == 0 || matches[0].LastUsedUnix != synced[0].LastUsedUnix {
+		t.Fatalf("search lost execution time: %+v, %v", matches, err)
+	}
 	if err := os.WriteFile(file, []byte("echo new\necho first\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

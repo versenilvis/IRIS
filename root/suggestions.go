@@ -70,11 +70,12 @@ func MergeResults(query string, mode string) []spec.Suggestion {
 			}
 
 			addSuggestion(spec.Suggestion{
-				Cmd:        historyText(h.Cmd),
-				Desc:       h.Source,
-				Icon:       icon,
-				Source:     h.Source,
-				Confidence: conf,
+				Cmd:          historyText(h.Cmd),
+				Desc:         h.Source,
+				Icon:         icon,
+				Source:       h.Source,
+				LastUsedUnix: h.LastUsedUnix,
+				Confidence:   conf,
 			})
 		}
 

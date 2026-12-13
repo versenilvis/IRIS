@@ -101,7 +101,7 @@ func syncHistory(ctx context.Context) error {
 		return nil
 	}
 	for _, e := range changes {
-		source := historyCache.sources[e.Cmd]
+		source := historyCache.meta[e.Cmd].source
 		if source == "" {
 			source = "history"
 		}
@@ -113,26 +113,23 @@ func syncHistory(ctx context.Context) error {
 
 func (idx *historyIndex) place(cmd string, ts int64, source string, partial bool) {
 	pos := -1
-	if idx.sources[cmd] != "" {
+	if idx.meta[cmd].source != "" {
 		pos = slices.Index(idx.commands, cmd)
 	}
 	if pos >= 0 {
 		idx.commands = slices.Delete(idx.commands, pos, pos+1)
-		idx.times = slices.Delete(idx.times, pos, pos+1)
 	} else {
 		idx.searcher = nil
 	}
 	// Newer event IDs win ties, including shell commands with no timestamp.
-	at := sort.Search(len(idx.times), func(i int) bool { return idx.times[i] <= ts })
+	at := sort.Search(len(idx.commands), func(i int) bool { return idx.meta[idx.commands[i]].ranAtNS <= ts })
 	idx.commands = slices.Insert(idx.commands, at, cmd)
-	idx.times = slices.Insert(idx.times, at, ts)
-	idx.sources[cmd] = source
+	idx.meta[cmd] = historyMeta{source: source, ranAtNS: ts}
 	if partial && len(idx.commands) > menuLimit {
 		last := idx.commands[menuLimit]
-		delete(idx.sources, last)
+		delete(idx.meta, last)
 		delete(idx.ids, last)
 		idx.commands = idx.commands[:menuLimit]
-		idx.times = idx.times[:menuLimit]
 		if last == cmd {
 			return
 		}
