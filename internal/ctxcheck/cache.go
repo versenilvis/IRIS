@@ -212,6 +212,17 @@ func SetTestStatDelayHook(fn func(string)) {
 }
 
 func ValidateWithTimeout(cmd, cwd string, d Dialect, timeout time.Duration) Verdict {
+	parsed := Parse(cmd, d)
+	// Scheduling a worker under load can consume the entire filesystem budget.
+	for _, seg := range parsed.Segments {
+		if !seg.IsUnknown && filesystemCheck(seg.Tokens) != nil {
+			return validateFilesystem(parsed, cwd, timeout)
+		}
+	}
+	return validateParsed(parsed, cwd)
+}
+
+func validateFilesystem(parsed ParsedCommand, cwd string, timeout time.Duration) Verdict {
 	if isSlowDir(cwd) {
 		return Unknown
 	}
@@ -221,7 +232,7 @@ func ValidateWithTimeout(cmd, cwd string, d Dialect, timeout time.Duration) Verd
 		if hookPtr := testStatDelayHook.Load(); hookPtr != nil && *hookPtr != nil {
 			(*hookPtr)(cwd)
 		}
-		done <- Validate(cmd, cwd, d)
+		done <- validateParsed(parsed, cwd)
 	}()
 
 	select {

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/versenilvis/iris/internal/scoring"
 )
@@ -131,5 +132,21 @@ func TestCache_Invalidation(t *testing.T) {
 
 	if v := ValidateJust([]string{"just", "task2"}, tmpDir); v != Valid {
 		t.Fatalf("expected task2 Valid after invalidate, got %v", v)
+	}
+}
+
+func TestSlowDirectoryOnlyBlocksFilesystemChecks(t *testing.T) {
+	dir := t.TempDir()
+	markSlowDir(dir, time.Minute)
+	t.Cleanup(InvalidateCache)
+	for _, cmd := range []string{"projectapp start", "customrunner build", "echo ready && git status"} {
+		if got := ValidateWithTimeout(cmd, dir, Posix, time.Millisecond); got != Free {
+			t.Errorf("%q: got %v, want Free", cmd, got)
+		}
+	}
+	for _, cmd := range []string{"just test", "make all", "npm run build", "cd sub", "./tool", "python script.py", "echo ready && cat ./file"} {
+		if got := ValidateWithTimeout(cmd, dir, Posix, time.Millisecond); got != Unknown {
+			t.Errorf("%q: got %v, want Unknown", cmd, got)
+		}
 	}
 }

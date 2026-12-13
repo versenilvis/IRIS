@@ -1,7 +1,12 @@
 package ctxcheck
 
+import "slices"
+
 func Validate(cmd, cwd string, d Dialect) Verdict {
-	parsed := Parse(cmd, d)
+	return validateParsed(Parse(cmd, d), cwd)
+}
+
+func validateParsed(parsed ParsedCommand, cwd string) Verdict {
 	if parsed.IsUnknown {
 		return Unknown
 	}
@@ -21,7 +26,12 @@ func Validate(cmd, cwd string, d Dialect) Verdict {
 			continue
 		}
 
-		v := validateSegment(seg.Tokens, cwd)
+		check := filesystemCheck(seg.Tokens)
+		if check == nil {
+			hasFree = true
+			continue
+		}
+		v := check(seg.Tokens, cwd)
 		switch v {
 		case Invalid:
 			return Invalid
@@ -43,28 +53,26 @@ func Validate(cmd, cwd string, d Dialect) Verdict {
 	return Valid
 }
 
-func validateSegment(tokens []string, cwd string) Verdict {
+func filesystemCheck(tokens []string) func([]string, string) Verdict {
 	if len(tokens) == 0 {
-		return Free
+		return nil
 	}
-
-	cmdWord := tokens[0]
-
-	if cmdWord == "just" {
-		return ValidateJust(tokens, cwd)
+	switch cmd := tokens[0]; cmd {
+	case "just":
+		return ValidateJust
+	case "make":
+		return ValidateMake
+	case "cd":
+		return ValidateCd
+	case "npx", "bunx":
+		return ValidateNode
+	default:
+		if nodePackageManagers[cmd] {
+			return ValidateNode
+		}
+		if interpreterNames[cmd] || slices.ContainsFunc(tokens, isExplicitPath) {
+			return ValidatePathTokens
+		}
+		return nil
 	}
-
-	if nodePackageManagers[cmdWord] || cmdWord == "npx" || cmdWord == "bunx" {
-		return ValidateNode(tokens, cwd)
-	}
-
-	if cmdWord == "make" {
-		return ValidateMake(tokens, cwd)
-	}
-
-	if cmdWord == "cd" {
-		return ValidateCd(tokens, cwd)
-	}
-
-	return ValidatePathTokens(tokens, cwd)
 }
