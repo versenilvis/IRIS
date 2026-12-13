@@ -4,8 +4,6 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
-
-	"github.com/versenilvis/iris/spec"
 )
 
 func TestFrecencyStore_RecordSequenceAndQuery(t *testing.T) {
@@ -46,32 +44,6 @@ func TestFrecencyStore_RecordSequenceAndQuery(t *testing.T) {
 	}
 	if len(entriesGlobal) == 0 || entriesGlobal[0].NextCmd != "git commit -m \"feat\"" {
 		t.Errorf("expected global fallback to find feat commit, got %+v", entriesGlobal)
-	}
-}
-
-func TestScore_SequencePredictionPriority(t *testing.T) {
-	suggestions := []spec.Suggestion{
-		{Cmd: "git status", Source: "spec"},
-		{Cmd: "git commit -m \"feat\"", Source: "history"},
-	}
-
-	signals := SignalSet{
-		Query: "git",
-		SequenceEntries: []SequenceEntry{
-			{NextCmd: "git commit -m \"feat\"", Count: 10},
-		},
-		SequenceIsLocal: true,
-	}
-
-	scored := Score(suggestions, signals)
-	if len(scored) != 2 {
-		t.Fatalf("expected 2 scored suggestions, got %d", len(scored))
-	}
-	if scored[0].Cmd != "git commit -m \"feat\"" {
-		t.Errorf("expected predicted sequence command at top, got %s", scored[0].Cmd)
-	}
-	if scored[0].Breakdown.Transition != 100 {
-		t.Errorf("expected transition score 100 for exact sequence match, got %d", scored[0].Breakdown.Transition)
 	}
 }
 
@@ -118,4 +90,3 @@ func TestFrecencyStore_NavSelfLoopIgnored(t *testing.T) {
 		}
 	}
 }
-

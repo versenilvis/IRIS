@@ -53,21 +53,6 @@ func MergeResults(query string, mode string) []spec.Suggestion {
 		aliases := spec.GetAliasesCopy()
 		histResults, _ := integration.SearchHistory(query, aliases)
 
-		var seqMatches map[string]int
-		if prev := getPrevCommand(); prev != "" {
-			if store, err := scoring.GetFrecencyStore(); err == nil && store != nil {
-				if entries, _ := store.QuerySequencesWithFallback(context.Background(), prev, spec.GetCWD()); len(entries) > 0 {
-					seqMatches = make(map[string]int, len(entries))
-					maxCnt := entries[0].Count
-					for _, e := range entries {
-						if maxCnt > 0 {
-							seqMatches[e.NextCmd] = int((float64(e.Count) / float64(maxCnt)) * 30.0)
-						}
-					}
-				}
-			}
-		}
-
 		for i, h := range histResults {
 			var conf int
 			switch {
@@ -77,9 +62,6 @@ func MergeResults(query string, mode string) []spec.Suggestion {
 				conf = max(70-(i*2), 60)
 			default:
 				conf = max(45-(i*2), 30)
-			}
-			if bonus, ok := seqMatches[h.Cmd]; ok {
-				conf += bonus
 			}
 
 			icon := "history"
@@ -167,7 +149,7 @@ func MergeResults(query string, mode string) []spec.Suggestion {
 		ctxTimeout, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
 		store, _ := scoring.GetFrecencyStore()
-		signals := scoring.CollectSignals(ctxTimeout, cwd, query, rootCmd, store, getPrevSkeleton(), getPrevCommand())
+		signals := scoring.CollectSignals(ctxTimeout, cwd, query, rootCmd, store, getPrevSkeleton())
 		scored := scoring.Score(deduped, signals)
 
 		finalResults = make([]spec.Suggestion, 0, len(scored))

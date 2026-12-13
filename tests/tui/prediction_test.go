@@ -153,7 +153,7 @@ func TestRightArrowPassesThroughWhenNoPrediction(t *testing.T) {
 	}
 }
 
-func TestTabAcceptsPredictionWhenNoMenuSelection(t *testing.T) {
+func TestTabIgnoresPredictionWhenNoMenuSelection(t *testing.T) {
 	home := wordKeyHome(t)
 	extra, _ := os.ReadFile(filepath.Join(home, ".zshrc.extra"))
 	extra = append(extra, []byte("zle -N _iris_send_lbuffer\nadd-zle-hook-widget line-pre-redraw _iris_send_lbuffer\n")...)
@@ -186,7 +186,7 @@ func TestTabAcceptsPredictionWhenNoMenuSelection(t *testing.T) {
 		t.Fatalf("expected prediction 'custom_deploy --prod' on screen, got:\n%s", got)
 	}
 
-	// tab must expand the prediction when no menu selection exists
+	// tab must not expand the prediction when no menu selection exists
 	if err := term.SendKeys("\t"); err != nil {
 		t.Fatal(err)
 	}
@@ -194,8 +194,11 @@ func TestTabAcceptsPredictionWhenNoMenuSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := promptLine(t, term); got != "custom_deploy --prod" {
-		t.Fatalf("prompt = %q; want 'custom_deploy --prod'\nscreen:\n%s", got, screen(term))
+	if err := term.Type("x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitForText("custom_deploy x", time.Second); err != nil {
+		t.Fatalf("Tab accepted prediction: %s", screen(term))
 	}
 }
 
@@ -331,4 +334,3 @@ func TestMenuGhostTextExpandsPrefixN(t *testing.T) {
 		t.Fatalf("prompt = %q; want 'npx tailwindcss -i input.css'\nscreen:\n%s", got, screen(term))
 	}
 }
-

@@ -220,14 +220,22 @@ type Overlay struct {
 	// ScreenLine is what iris believes the shell is currently displaying. It
 	// trails TypedQuery while a rewrite is held back during navigation, and the
 	// box is placed against this, not against the entry being highlighted.
-	ScreenLine   string
-	PredictedCmd string
+	ScreenLine      string
+	PredictedCmd    string
+	shownPrediction string
 }
 
 func (o *Overlay) SetPrediction(cmd string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.PredictedCmd = cmd
+	o.shownPrediction = ""
+}
+
+func (o *Overlay) ShownPrediction() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.shownPrediction
 }
 
 func (o *Overlay) GetPrediction() string {
@@ -442,6 +450,7 @@ func (o *Overlay) ClearGhostLen() int {
 	defer o.mu.Unlock()
 	l := o.LastGhostLen
 	o.LastGhostLen = 0
+	o.shownPrediction = ""
 	return l
 }
 
@@ -538,7 +547,6 @@ func titledEdge(left, right string, inner int, content string, border lipgloss.S
 		border.Render(strings.Repeat("─", rightDash)+right)
 }
 
-// keep word boundary space when typing subcommands and collapse redundant spaces
 func (o *Overlay) GetGhostText(buffer string, cursorAtEnd bool) string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -568,6 +576,7 @@ func (o *Overlay) ClearGhostTextState() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.LastGhostLen = 0
+	o.shownPrediction = ""
 }
 
 func (o *Overlay) clearGhostTextAtEnd(s *strings.Builder, padLen int) {
@@ -592,6 +601,7 @@ func (o *Overlay) HideGhostTextSync() string {
 		var s strings.Builder
 		o.clearGhostTextAtEnd(&s, o.LastGhostLen+4)
 		o.LastGhostLen = 0
+		o.shownPrediction = ""
 		return s.String()
 	}
 	return ""
@@ -608,6 +618,7 @@ func (o *Overlay) RenderGhostText(buffer string, userNavigated bool, cursorAtEnd
 			var s strings.Builder
 			o.clearGhostTextAtEnd(&s, o.LastGhostLen+4)
 			o.LastGhostLen = 0
+			o.shownPrediction = ""
 			return s.String()
 		}
 		return ""
@@ -615,37 +626,27 @@ func (o *Overlay) RenderGhostText(buffer string, userNavigated bool, cursorAtEnd
 
 	var s strings.Builder
 	ghostText := o.ghostText(buffer, cursorAtEnd)
-	if cursorAtEnd {
-		if config.Get().Core.Prediction && o.PredictedCmd != "" {
-			pred := o.PredictedCmd
-			if idx := strings.IndexAny(pred, "\r\n"); idx != -1 {
-				pred = pred[:idx]
+	o.shownPrediction = ""
+	if hasPrediction {
+		pred := o.PredictedCmd
+		if len(pred) > len(buffer) && strings.EqualFold(pred[:len(buffer)], buffer) && !strings.ContainsAny(pred, "\r\n\t") && !strings.EqualFold(strings.Join(strings.Fields(pred), " "), strings.Join(strings.Fields(buffer+ghostText), " ")) {
+			hint := PredictionSymbol + " " + pred
+			if buffer+ghostText != "" && !strings.HasSuffix(buffer+ghostText, " ") {
+				hint = " " + hint
 			}
-			normalize := func(s string) string { return strings.Join(strings.Fields(s), " ") }
-			normPred := normalize(pred)
-			normFull := normalize(buffer + ghostText)
-			normBuf := normalize(buffer)
-			isRelated := normBuf == "" || strings.HasPrefix(strings.ToLower(normPred), strings.ToLower(normBuf))
-			if isRelated && !strings.EqualFold(normPred, normFull) {
-				hint := " " + PredictionSymbol + " " + pred
-				if (normBuf == "" && ghostText == "") || (strings.HasSuffix(buffer, " ") && ghostText == "") {
-					hint = PredictionSymbol + " " + pred
-				}
-				width := termWidth()
-				totalCol := o.PromptLen + lipgloss.Width(buffer) + lipgloss.Width(ghostText)
-				if width > 0 && totalCol < width {
-					availableCols := width - totalCol - 1
-					if availableCols > len(PredictionSymbol)+2 {
-						if lipgloss.Width(hint) > availableCols {
-							hint = truncateToWidth(hint, availableCols-1) + "…"
-						}
-						ghostText += hint
+			width := termWidth()
+			if width > 0 {
+				room := width - inputPosition(o.PromptLen, buffer)%width - lipgloss.Width(ghostText) - 1
+				if room > lipgloss.Width(PredictionSymbol)+2 {
+					if lipgloss.Width(hint) > room {
+						hint = truncateToWidth(hint, room-1) + "…"
 					}
+					ghostText += hint
+					o.shownPrediction = pred
 				}
 			}
 		}
 	}
-
 	if ghostText != "" {
 		width := termWidth()
 		totalCol := inputPosition(o.PromptLen, buffer)
@@ -653,7 +654,7 @@ func (o *Overlay) RenderGhostText(buffer string, userNavigated bool, cursorAtEnd
 		if width > 0 {
 			cursorCol = totalCol % width
 		}
-		availableCols := width - cursorCol - 1
+		availableCols := width - cursorCol
 		if availableCols <= 0 {
 			ghostText = ""
 		} else if lipgloss.Width(ghostText) > availableCols {
@@ -666,6 +667,11 @@ func (o *Overlay) RenderGhostText(buffer string, userNavigated bool, cursorAtEnd
 	}
 
 	ghostWidth := lipgloss.Width(ghostText)
+	padLen := max(o.LastGhostLen-ghostWidth, 0)
+	if o.LastGhostLen > 0 {
+		padLen += 4
+	}
+
 	s.WriteString(ansi.SaveCursor)
 	if !cursorAtEnd && o.cursorOffset > 0 {
 		// Ghost text belongs after the command, even after the cursor moves back.
@@ -681,7 +687,9 @@ func (o *Overlay) RenderGhostText(buffer string, userNavigated bool, cursorAtEnd
 		styled := lipgloss.NewStyle().Foreground(lipgloss.Color(config.Theme().GhostText)).Render(ghostText)
 		s.WriteString(styled)
 	}
-	s.WriteString(ansi.EraseLineRight)
+	if padLen > 0 {
+		s.WriteString(strings.Repeat(" ", padLen))
+	}
 	s.WriteString(ansi.RestoreCursor)
 	o.LastGhostLen = ghostWidth
 
@@ -1045,7 +1053,7 @@ func (o *Overlay) draw() string {
 		ctrlRKey := keyStyle.Render(config.FormatKeyName(config.Get().Keybindings.ToggleMode))
 		acceptText := lipgloss.NewStyle().Foreground(lipgloss.Color(t.ScrollInfo)).Render(" Accept")
 		modeText := lipgloss.NewStyle().Foreground(lipgloss.Color(t.ScrollInfo)).Render(" Mode")
-		if o.PredictedCmd != "" && config.Get().Core.Prediction {
+		if o.shownPrediction != "" && config.Get().Core.Prediction {
 			rightArrowKey := keyStyle.Render("→")
 			predictText := lipgloss.NewStyle().Foreground(lipgloss.Color(t.ScrollInfo)).Render(" Predict")
 			candidate := fmt.Sprintf(" %s%s • %s%s • %s%s ", selectKey, acceptText, rightArrowKey, predictText, ctrlRKey, modeText)
@@ -1122,6 +1130,7 @@ func (o *Overlay) HideMenu(query string) string {
 	if o.LastGhostLen > 0 {
 		o.clearGhostTextAtEnd(&s, o.LastGhostLen+10)
 		o.LastGhostLen = 0
+		o.shownPrediction = ""
 	}
 
 	clearLinesBelow(&s, o.rowsBelowCursor(), clearRows())
@@ -1154,6 +1163,7 @@ func (o *Overlay) ClearAndDisable() string {
 	if o.LastGhostLen > 0 {
 		o.clearGhostTextAtEnd(&s, o.LastGhostLen+10)
 		o.LastGhostLen = 0
+		o.shownPrediction = ""
 	}
 
 	clearLinesBelow(&s, o.rowsBelowCursor(), clearRows())

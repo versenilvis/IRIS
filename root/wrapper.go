@@ -1662,6 +1662,24 @@ func runWrapper() {
 				suppressRenderUntil = time.Time{}
 				bufferMu.Unlock()
 
+				if matched, size := config.MatchKey(inputSlice[i:], "right"); matched && config.Get().Core.Prediction && !disableGhostText.Load() {
+					bufferMu.Lock()
+					pred := overlay.ShownPrediction()
+					if cursorOffset == 0 && len(pred) > len(naiveBuffer) && strings.EqualFold(pred[:len(naiveBuffer)], naiveBuffer) {
+						if replace := replaceInputLine(pred); replace != nil {
+							naiveBuffer = pred
+							bufferMu.Unlock()
+							writeStdout([]byte(overlay.ClearAndDisable()))
+							userNavigated.Store(false)
+							historyPreviewOnly.Store(false)
+							_, _ = ptmx.Write(replace)
+							i += size - 1
+							shouldOverlayDraw = false
+							continue
+						}
+					}
+					bufferMu.Unlock()
+				}
 				if matchedRight, navConsumed := config.MatchKey(inputSlice[i:], config.Get().Keybindings.NavigateRight); matchedRight && config.Get().Keybindings.NavigateRight != "" {
 					rawSeq := append([]byte(nil), inputSlice[i:i+navConsumed]...)
 					i += navConsumed - 1
@@ -1890,38 +1908,10 @@ func runWrapper() {
 						i += navConsumed - 1
 						intercepted = true
 						bufferMu.Lock()
-						isEmptyQuery := naiveBuffer == "" && (!overlay.IsVisible() || overlay.GetTypedQuery() == "") && overlay.GetPrediction() == ""
+						isEmptyQuery := naiveBuffer == "" && (!overlay.IsVisible() || overlay.GetTypedQuery() == "")
 						bufferMu.Unlock()
 						if isEmptyQuery {
 							_, _ = ptmx.Write(rawSeq)
-							continue
-						}
-
-						bufferMu.Lock()
-						bufSnap := naiveBuffer
-						atEnd := (cursorOffset == 0)
-						predCmd := ""
-						if !disableGhostText.Load() && config.Get().Core.Prediction && atEnd {
-							predCmd = overlay.GetPrediction()
-						}
-						bufferMu.Unlock()
-
-						trimmedBuf := strings.TrimSpace(bufSnap)
-						isRelatedPred := bufSnap == "" || (trimmedBuf != "" && strings.HasPrefix(strings.ToLower(predCmd), strings.ToLower(trimmedBuf)))
-						if predCmd != "" && isRelatedPred && predCmd != bufSnap {
-							writeStdout([]byte(overlay.ClearAndDisable()))
-							bufferMu.Lock()
-							replace := replaceInputLine(predCmd)
-							if replace != nil {
-								naiveBuffer = predCmd
-								cursorOffset = 0
-							}
-							bufferMu.Unlock()
-							if replace != nil {
-								userNavigated.Store(false)
-								historyPreviewOnly.Store(false)
-								_, _ = ptmx.Write(replace)
-							}
 							continue
 						}
 

@@ -355,8 +355,8 @@ func TestRenderGhostText_WithPrediction(t *testing.T) {
 	}
 
 	renderOut := o.Render()
-	if !strings.Contains(renderOut, "Predict") {
-		t.Fatalf("expected footer to contain 'Predict', got: %q", renderOut)
+	if strings.Contains(renderOut, "Predict") {
+		t.Fatalf("unexpected prediction for unrelated input, got: %q", renderOut)
 	}
 }
 
@@ -371,8 +371,8 @@ func TestRenderGhostText_WithPredictionContinuation(t *testing.T) {
 	if !strings.Contains(out, PredictionSymbol) {
 		t.Fatalf("expected prediction symbol %q in ghost text, got: %q", PredictionSymbol, out)
 	}
-	if got := o.GetGhostText("just ", true); got != "reload" {
-		t.Fatalf("expected GetGhostText 'reload', got: %q", got)
+	if got := o.GetGhostText("just ", true); got != "" || o.ShownPrediction() != "just reload" {
+		t.Fatalf("prediction leaked into primary ghost text: %q", got)
 	}
 }
 
