@@ -24,7 +24,9 @@ import (
 
 var (
 	historyStore     *scoring.FrecencyStore
-	storeVersion     int64
+	historyCursor    int64
+	historyTimes     []int64
+	shellPosition    shellCursor
 	nextVersionCheck time.Time
 	importPending    bool
 	sessionHistory   []string
@@ -49,7 +51,10 @@ func SetHistoryStore(store *scoring.FrecencyStore) {
 	historyStore = store
 	historyCache = nil
 	sourceMapCache = nil
-	storeVersion = 0
+	historyCursor = 0
+	shellPosition = shellCursor{}
+	historyTimes = nil
+	searcherCache = nil
 	nextVersionCheck = time.Time{}
 	importPending = true
 }
@@ -66,7 +71,7 @@ func RecordSessionCommand(cmd string) {
 		persistCommand(historyStore, cmd)
 	}
 	if historyStore != nil && historyCache != nil && lastAtuinMode == 0 {
-		promoteHistory(cmd)
+		placeHistory(cmd, time.Now().UnixNano(), "session")
 	} else {
 		historyCache = nil
 	}
@@ -96,23 +101,6 @@ func persistCommand(store *scoring.FrecencyStore, cmd string) {
 	case <-done:
 	case <-time.After(10 * time.Millisecond):
 	}
-}
-
-func promoteHistory(cmd string) {
-	nextID := 1
-	if len(historyCache) > 0 {
-		nextID = idMapCache[historyCache[0]] + 1
-	}
-	index := slices.Index(historyCache, cmd)
-	if index < 0 {
-		index = len(historyCache)
-		historyCache = append(historyCache, "")
-		searcherCache = nil
-	}
-	copy(historyCache[1:], historyCache[:index])
-	historyCache[0] = cmd
-	idMapCache[cmd] = nextID
-	sourceMapCache[cmd] = "session"
 }
 
 type HistResult struct {
@@ -268,6 +256,11 @@ func loadHistory(ctx context.Context, path, name string) ([]scoring.HistoryEntry
 		return entries, err
 	}
 
+	var err error
+	historyCursor, err = historyStore.HistoryCursor(ctx)
+	if err != nil {
+		return nil, err
+	}
 	stored, err := historyStore.History(ctx)
 	if err != nil {
 		logger.Warnf("Cannot load IRIS history: %v", err)
@@ -287,6 +280,10 @@ func loadHistory(ctx context.Context, path, name string) ([]scoring.HistoryEntry
 			return append(stored, entries...), nil
 		}
 		if len(entries) > 0 {
+			historyCursor, err = historyStore.HistoryCursor(ctx)
+			if err != nil {
+				return nil, err
+			}
 			return historyStore.History(ctx)
 		}
 	}
@@ -294,12 +291,15 @@ func loadHistory(ctx context.Context, path, name string) ([]scoring.HistoryEntry
 }
 
 func importShell(ctx context.Context, path, name string, known func(string) bool) ([]scoring.HistoryEntry, error) {
-	entries, err := shellHistory(path, name)
+	entries, next, err := shellDelta(path, name, shellPosition)
 	if err != nil {
 		return nil, err
 	}
 	entries = slices.DeleteFunc(entries, func(e scoring.HistoryEntry) bool { return known(e.Cmd) })
 	err = historyStore.ImportHistory(ctx, entries)
+	if err == nil {
+		shellPosition = next
+	}
 	importPending = err != nil
 	return entries, err
 }
@@ -336,6 +336,7 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 		historyCache = nil
 		lastModTime = 0
 		lastHistFile = histFile
+		shellPosition = shellCursor{}
 		importPending = true
 	}
 
@@ -360,34 +361,41 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 		}
 	}
 
-	if info, err := os.Stat(histFile); err == nil {
-		if info.ModTime().UnixNano() != lastModTime {
-			importPending = true
-			if historyStore != nil && historyCache != nil && atuinMode == 0 {
-				added, importErr := importShell(context.Background(), histFile, shellName, func(cmd string) bool {
-					return sourceMapCache[cmd] != ""
-				})
-				if importErr != nil || len(added) > 0 {
-					historyCache = nil
-				}
-			} else {
-				historyCache = nil
-			}
-			lastModTime = info.ModTime().UnixNano()
-		}
-	}
-
 	atuinOnly := atuinMode == 1 && len(atuinCmds) > 0
 	ctx := context.Background()
-	// Check other terminals immediately on open and throttle checks while typing.
-	if historyStore != nil && !atuinOnly && (query == "" || time.Now().After(nextVersionCheck)) {
-		nextVersionCheck = time.Now().Add(250 * time.Millisecond)
-		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Millisecond)
-		version, err := historyStore.HistoryVersion(checkCtx)
-		cancel()
-		if err == nil && version != storeVersion {
-			storeVersion = version
+	changed := false
+	if info, err := os.Stat(histFile); err == nil {
+		changed = info.ModTime().UnixNano() != lastModTime
+		if prev := shellPosition.info; prev != nil {
+			changed = changed || info.Size() != prev.Size() || !os.SameFile(info, prev)
+		}
+		lastModTime = info.ModTime().UnixNano()
+	} else if os.IsNotExist(err) {
+		shellPosition = shellCursor{}
+		lastModTime = 0
+	}
+	if changed {
+		importPending = true
+		if historyStore == nil || atuinMode != 0 {
 			historyCache = nil
+		}
+	}
+	if historyStore != nil && !atuinOnly && historyCache != nil {
+		if atuinMode == 0 && importPending {
+			_, err := importShell(ctx, histFile, shellName, func(cmd string) bool { return sourceMapCache[cmd] != "" })
+			if err != nil {
+				historyCache = nil
+			}
+		}
+		if changed || query == "" || time.Now().After(nextVersionCheck) {
+			nextVersionCheck = time.Now().Add(250 * time.Millisecond)
+			if atuinMode == 0 {
+				if err := syncHistory(ctx); err != nil {
+					nextVersionCheck = time.Time{}
+				}
+			} else if id, err := historyStore.HistoryCursor(ctx); err == nil && id != historyCursor {
+				historyCache = nil
+			}
 		}
 	}
 	if historyCache == nil {
@@ -403,12 +411,14 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 		historyCache = make([]string, 0, len(entries))
 		idMapCache = make(map[string]int, len(entries))
 		sourceMapCache = make(map[string]string, len(entries))
-		add := func(cmd, source string) {
+		historyTimes = make([]int64, 0, len(entries))
+		add := func(cmd, source string, ts int64) {
 			if _, ok := sourceMapCache[cmd]; ok {
 				return
 			}
 			sourceMapCache[cmd] = source
 			historyCache = append(historyCache, cmd)
+			historyTimes = append(historyTimes, ts)
 		}
 
 		// A persisted session command keeps its database position across terminals.
@@ -422,17 +432,17 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 		}
 		for _, cmd := range slices.Backward(sessionHistory) {
 			if !persisted[cmd] {
-				add(cmd, "session")
+				add(cmd, "session", time.Now().UnixNano())
 			}
 		}
 		if atuinMode > 0 {
 			for _, cmd := range slices.Backward(atuinCmds) {
-				add(cmd, "atuin")
+				add(cmd, "atuin", 0)
 				sourceMapCache[cmd] = "atuin"
 			}
 		}
 		for _, entry := range entries {
-			add(entry.Cmd, "history")
+			add(entry.Cmd, "history", entry.RanAtNS)
 		}
 		for _, cmd := range sessionHistory {
 			if sourceMapCache[cmd] == "history" {

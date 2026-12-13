@@ -357,3 +357,33 @@ func BenchmarkHistory(b *testing.B) {
 		}
 	})
 }
+
+func TestShellDelta(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history")
+	var cursor shellCursor
+	for _, tc := range []struct {
+		content string
+		want    []string
+	}{
+		{"one\n", []string{"one"}},
+		{"one\ntwo\\\nthree\n", []string{"two\nthree"}},
+		{"rewritten\nwith more text\n", []string{"rewritten", "with more text"}},
+		{"short\n", []string{"short"}},
+	} {
+		if err := os.WriteFile(path, []byte(tc.content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		entries, next, err := shellDelta(path, "zsh", cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, entry := range entries {
+			got = append(got, entry.Cmd)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("got %q want %q", got, tc.want)
+		}
+		cursor = next
+	}
+}

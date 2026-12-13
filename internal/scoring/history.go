@@ -113,8 +113,29 @@ func (f *FrecencyStore) History(ctx context.Context) ([]HistoryEntry, error) {
 	return entries, rows.Err()
 }
 
-func (f *FrecencyStore) HistoryVersion(ctx context.Context) (int64, error) {
-	var version int64
-	err := f.db.QueryRowContext(ctx, "PRAGMA data_version").Scan(&version)
-	return version, err
+func (f *FrecencyStore) HistoryCursor(ctx context.Context) (int64, error) {
+	var id int64
+	err := f.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(id),0) FROM history_events").Scan(&id)
+	return id, err
+}
+
+func (f *FrecencyStore) HistoryChanges(ctx context.Context, after int64) ([]HistoryEntry, int64, error) {
+	// Only the last execution of each changed command can affect the menu.
+	rows, err := f.db.QueryContext(ctx, `SELECT e.id, e.cmd, h.ran_at_ns
+FROM history_events e JOIN history_latest h ON e.cmd=h.cmd AND e.id=h.event_id
+WHERE e.id > ? ORDER BY e.id LIMIT 101`, after)
+	if err != nil {
+		return nil, after, err
+	}
+	defer rows.Close()
+	var entries []HistoryEntry
+	last := after
+	for rows.Next() {
+		var e HistoryEntry
+		if err = rows.Scan(&last, &e.Cmd, &e.RanAtNS); err != nil {
+			return nil, after, err
+		}
+		entries = append(entries, e)
+	}
+	return entries, last, rows.Err()
 }
