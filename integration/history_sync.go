@@ -101,54 +101,54 @@ func syncHistory(ctx context.Context) error {
 		return nil
 	}
 	for _, e := range changes {
-		source := sourceMapCache[e.Cmd]
+		source := historyCache.sources[e.Cmd]
 		if source == "" {
 			source = "history"
 		}
-		placeHistory(e.Cmd, e.RanAtNS, source)
+		historyCache.place(e.Cmd, e.RanAtNS, source, historyPartial)
 	}
 	historyCursor = last
 	return nil
 }
 
-func placeHistory(cmd string, ts int64, source string) {
+func (idx *historyIndex) place(cmd string, ts int64, source string, partial bool) {
 	pos := -1
-	if sourceMapCache[cmd] != "" {
-		pos = slices.Index(historyCache, cmd)
+	if idx.sources[cmd] != "" {
+		pos = slices.Index(idx.commands, cmd)
 	}
 	if pos >= 0 {
-		historyCache = slices.Delete(historyCache, pos, pos+1)
-		historyTimes = slices.Delete(historyTimes, pos, pos+1)
+		idx.commands = slices.Delete(idx.commands, pos, pos+1)
+		idx.times = slices.Delete(idx.times, pos, pos+1)
 	} else {
-		searcherCache = nil
+		idx.searcher = nil
 	}
 	// Newer event IDs win ties, including shell commands with no timestamp.
-	at := sort.Search(len(historyTimes), func(i int) bool { return historyTimes[i] <= ts })
-	historyCache = slices.Insert(historyCache, at, cmd)
-	historyTimes = slices.Insert(historyTimes, at, ts)
-	sourceMapCache[cmd] = source
-	if historyPartial && len(historyCache) > menuLimit {
-		last := historyCache[menuLimit]
-		delete(sourceMapCache, last)
-		delete(idMapCache, last)
-		historyCache = historyCache[:menuLimit]
-		historyTimes = historyTimes[:menuLimit]
+	at := sort.Search(len(idx.times), func(i int) bool { return idx.times[i] <= ts })
+	idx.commands = slices.Insert(idx.commands, at, cmd)
+	idx.times = slices.Insert(idx.times, at, ts)
+	idx.sources[cmd] = source
+	if partial && len(idx.commands) > menuLimit {
+		last := idx.commands[menuLimit]
+		delete(idx.sources, last)
+		delete(idx.ids, last)
+		idx.commands = idx.commands[:menuLimit]
+		idx.times = idx.times[:menuLimit]
 		if last == cmd {
 			return
 		}
 	}
 	// Preserve descending ranks. Stop as soon as an existing gap absorbs the insertion.
 	rank := 1
-	if at+1 < len(historyCache) {
-		rank = idMapCache[historyCache[at+1]] + 1
+	if at+1 < len(idx.commands) {
+		rank = idx.ids[idx.commands[at+1]] + 1
 	}
-	idMapCache[cmd] = rank
+	idx.ids[cmd] = rank
 	for i := at - 1; i >= 0; i-- {
-		prev := historyCache[i]
-		if idMapCache[prev] > rank {
+		prev := idx.commands[i]
+		if idx.ids[prev] > rank {
 			break
 		}
 		rank++
-		idMapCache[prev] = rank
+		idx.ids[prev] = rank
 	}
 }

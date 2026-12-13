@@ -449,12 +449,12 @@ func TestLazyHistorySearch(t *testing.T) {
 	for _, warm := range []bool{false, true} {
 		SetHistoryStore(store)
 		menu, e := SearchHistory("", nil)
-		if e != nil || len(menu) != 100 || menu[0].Cmd != "echo item-149" || len(historyCache) != 100 || searcherCache != nil {
+		if e != nil || len(menu) != 100 || menu[0].Cmd != "echo item-149" || len(historyCache.commands) != 100 || historyCache.searcher != nil {
 			t.Fatalf("unexpected recent history: %d entries, %v", len(menu), e)
 		}
 		if warm {
 			WarmHistorySearch()
-			if historyPartial || searcherCache == nil {
+			if historyPartial || historyCache.searcher == nil {
 				t.Fatal("history index was not prepared")
 			}
 		}
