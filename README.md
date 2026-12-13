@@ -331,6 +331,7 @@ atuin-history = 0              # 0 = IRIS history, 1 = atuin, 2 = both
 atuin-db-path = ""             # path to atuin's history.db, empty = use default
 cobra-probe-enabled = true     # fall back to probing cobra binaries for completions
 spec-in-history = true         # include spec suggestions while in history mode
+prediction = true              # show an independent next-command hint after ›
 navigate-closed = "history"    # menu closed: "history" browses iris history, "shell" hands the key to the shell (atuin)
 
 [ui]
@@ -386,6 +387,10 @@ timeout_ms = 5000  # ms before giving up
 > Using `api_key_env` is recommended over hardcoding `api_key` in plain text to keep credentials out of configuration files.
 
 > [!NOTE]
+In both modes, **Tab** accepts the selected menu item. When you see a second hint such as `just build › just reload`, **→** puts `just reload` on the command line without running it. A prediction can also appear at an empty prompt. Set `prediction = false` under `[core]` to turn off the second hint while keeping regular completion.
+
+IRIS learns from local command history. Each tmux window has its own command sequence. Panes share that sequence and prefer their own context when commands overlap. Windows in the same project share common workflows.
+
 > `ghost-text` used to be a boolean. Existing configs keep working: `true` is read as `1` and `false` as `0`, so there is nothing to change on upgrade.
 
 > [!NOTE]
@@ -402,7 +407,7 @@ timeout_ms = 5000  # ms before giving up
 | <kbd>Enter</kbd>                   | Execute command         | Close the menu and send the current command to the shell.                 |
 | <kbd>↑</kbd>                       | Navigate up / history   | Move the selection up, or open command history when the prompt is empty.  |
 | <kbd>↓</kbd>                       | Navigate down / history | Move the selection down, or open command history when the prompt is empty.|
-| <kbd>→</kbd>                       | Accept ghost text       | Accept the faded ghost text suggestion when the menu is open.             |
+| <kbd>→</kbd>                       | Accept ghost text       | Accept a visible › prediction first, otherwise use normal ghost text.             |
 | <kbd>←</kbd> / <kbd>→</kbd>        | Move cursor             | Move the cursor inside the input buffer. Disabled when the prompt is empty|
 | <kbd>Ctrl</kbd> + <kbd>R</kbd>     | Switch mode             | Toggle between `spec` and `history` mode.                                 |
 | *(configurable)*                   | Toggle AI suggestion    | Request or toggle AI suggestion/fix for the current or previous command (`keybindings.ai-toggle`, disabled by default). |

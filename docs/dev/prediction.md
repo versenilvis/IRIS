@@ -1,10 +1,18 @@
-# Directory-Scoped Ghost Text Prediction (`internal/ctxcheck` & `root/wrapper.go`)
+# Ghost text prediction
 
-This document describes the design and implementation of context-aware, directory-scoped ghost text prediction in IRIS.
+With `[core]` prediction enabled (the default), IRIS renders a second hint after `›`. Only Right Arrow accepts it, at the end of the line. Tab accepts the ordinary menu selection. The prediction does not change History or Spec ranking.
 
-## Overview
+## Execution history
 
-Iris predicts commands based on shell history, transitions, and frecency. To prevent cross-project command leakage (e.g. suggesting `just reload` in projects without a `justfile`), predictions are evaluated through a tiered scoping model and context validation engine.
+IRIS records the confirmed editor text before alias and variable expansion. Each execution has a row in `history_events` with the start time, working directory, project, session, and pane. The completion callback waits for the insert ID before writing duration and exit status. Imported shell history and older rows without session data cannot establish sequence order.
+
+The predictor learns different continuations after successful and failed commands. Interrupts, suspended jobs, and missing outcomes break the chain. Fish can reuse a previous status when a job stops, so its hook compares stopped jobs before and after execution. A later `fg` is a separate shell command. IRIS does not attribute its result to the suspended command.
+
+## Sessions and startup
+
+Each shell has a fallback session ID. In tmux, the server PID, server start time and window ID identify a session. Panes share sequential work. When commands overlap, each pane prefers its own previous command. A new window can use patterns learned in other windows in the project without treating another window's last command as its own.
+
+A background worker preloads up to 1,024 recent execution events per project or directory. It refreshes incrementally, revisiting unfinished events. The prompt uses a snapshot of learned sequences and frequent commands. At a new prompt, a repeated session opener takes priority over project frequency. An empty prompt needs at least two observations and a clear lead. Ties leave the prompt blank. Typed prefixes can match less frequent candidates.
 
 ## Core Concepts
 
@@ -19,16 +27,14 @@ A workspace scope is identified by `project_id`, calculated by `workspace.Detect
 
 Tiers are calculated in Go during candidate retrieval (`internal/scoring/frecency.go`):
 - **Tier 4 (Local CWD)**: Exact directory match (`cwd == current_cwd`).
-- **Tier 3 (Subdir to Ancestor)**: Current directory is descendant of command's recorded working directory within the same project.
-- **Tier 2 (Ancestor to Subdir)**: Current directory is ancestor of command's recorded working directory within the same project.
+- **Tier 3 (Subdir to Ancestor)**: Current directory is an ancestor of the command's recorded working directory within the same project.
+- **Tier 2 (Ancestor to Subdir)**: Current directory is a descendant of the command's recorded working directory within the same project.
 - **Tier 1 (Project Siblings)**: Same project (`project_id`), different directory branch.
 - **Tier 0 (Foreign / Global)**: Different project or non-matching directories.
 
-### 3. Lazy Scope Count (`ScopeCount`)
+### 3. Scope counts
 
-Rather than running expensive `COUNT(DISTINCT)` aggregates across all candidates in the global SQL query, `ScopeCount` is evaluated lazily only when candidate validation reaches Tier 0:
-- Commands with `Tier > 0` bypass scope count evaluation.
-- Commands at `Tier 0` query the number of distinct scopes (`project_id` or `cwd`) where the command was executed.
+The global history query counts distinct projects or standalone directories for each command. The snapshot includes those counts so typing a character needs no synchronous prediction query.
 
 ### 4. Validation Engine & Verdicts (`internal/ctxcheck`)
 
@@ -57,7 +63,7 @@ The validator parses candidate commands against the local filesystem with a 15ms
 
 ### `IRIS_DEBUG_PREDICT`
 
-Set `IRIS_DEBUG_PREDICT=1` to log prediction candidate evaluations:
-- Logs current directory, prefix, chosen prediction, and candidate breakdown (tier, scopes, verdict, allow).
+Set `IRIS_DEBUG_PREDICT=1` to log accepted predictions:
+- Logs the working directory and chosen command.
 - **Warning**: Log entries include verbatim command strings, which may contain sensitive arguments, tokens, or passwords.
 - Only enable during dogfooding/troubleshooting sessions and remove log files after analysis.

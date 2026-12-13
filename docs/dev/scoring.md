@@ -28,17 +28,15 @@ $$\text{Score} = \text{Count} \times \text{Weight}(\Delta t)$$
 - **$\le 7$ days**: weight = 20
 - **$\le 30$ days**: weight = 5
 - **$> 30$ days**: weight = 1
-- Commands with non-zero exit codes are never recorded.
+- Successful commands contribute to frequency. The execution log also preserves failures.
 
-### 3. Workflow sequence learning (`command_sequences` & `command_transitions`)
+### 3. Workflow learning
 
-Iris tracks sequential command pairs to suggest developer workflows:
-- **Skeleton transitions (`command_transitions`)**: Structural transitions between base commands (`git add` $\rightarrow$ `git commit`, `go build` $\rightarrow$ `./iris`).
-- **Full command sequences (`command_sequences`)**: Exact command pairs $(C_{prev}, C_{next})$ preserving arguments, working directory, and `project_id`. Bootstrapped in the background from shell history.
+Spec scoring uses skeleton transitions in `command_transitions`. The [independent prediction hint](prediction.md) uses confirmed execution events in the current project and learns separate continuations by outcome.
 
 ### 4. Workspace candidate tiering for predictions
 
-When retrieving candidates for ghost text prediction (`QuerySequenceCandidates` and `QueryHistoryCandidates`), results are categorized into workspace tiers calculated in Go:
+When retrieving candidates for ghost text prediction (`PredictionHistory.Refresh` and `QueryHistoryCandidates`), results are categorized into workspace tiers calculated in Go:
 
 - **Tier 4 (Exact CWD)**: Recorded working directory matches `cwd` exactly.
 - **Tier 3 (Descendant)**: Recorded working directory is beneath the current directory within the same project.
@@ -46,13 +44,6 @@ When retrieving candidates for ghost text prediction (`QuerySequenceCandidates` 
 - **Tier 1 (Project Siblings)**: Different directory branches sharing the same `project_id`.
 - **Tier 0 (Foreign Scope)**: Outside the current project scope or different non-git directories.
 
-### 5. Two-phase candidate retrieval & lazy scope gating
+### 5. Storage and migration
 
-1. **Local phase**: Queries `history_entries` and `command_sequences` where `cwd = ? OR project_id = ?`, bounded by `cmd >= prefix AND cmd < prefixUpperBound` and `instr(cmd, prefix) = 1`.
-2. **Global phase**: If local candidate pool is below threshold, queries foreign scopes (`project_id != ? OR project_id IS NULL`), deduplicating against local candidates.
-3. **Lazy scope gate**: Instead of running expensive `COUNT(DISTINCT)` aggregates across all candidates in the global SQL query, `store.ScopeCount` queries `COUNT(DISTINCT COALESCE(NULLIF(project_id, ''), cwd))` only on-demand for Tier 0 candidates. Tier 0 candidates require `ScopeCount >= 3` to pass the admission gate.
-
-### 6. Storage & migration
-
-- SQLite database (`~/.local/share/iris/history.db`) runs with WAL mode and `PRAGMA busy_timeout = 5000`.
-- Safe schema migration: adds `project_id` column dynamically with an automatic backup file (`history.db.bak`, permissions `0600`) created only when legacy schema migration runs.
+IRIS uses SQLite in WAL mode under the user data directory. Schema upgrades create a private `history.db.bak` snapshot before adding missing columns. Existing rows retain their timestamps. Project IDs for legacy frequency records are filled in the background.
