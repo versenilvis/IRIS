@@ -67,33 +67,19 @@ func (f *FrecencyStore) backupDatabase(ctx context.Context) error {
 	if f.dbPath == "" || f.dbPath == ":memory:" || f.db == nil {
 		return nil
 	}
-	bakPath := f.dbPath + ".bak"
-
-	// create empty destination file with 0600 permissions
-	fBak, err := os.OpenFile(bakPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	// Concurrent terminals must never truncate each other's WAL snapshots.
+	tmp, err := os.CreateTemp(filepath.Dir(f.dbPath), ".iris-snapshot-*")
 	if err != nil {
-		return fmt.Errorf("failed to create backup file %s: %w", bakPath, err)
+		return err
 	}
-	_ = fBak.Close()
-
-	// VACUUM INTO writes an atomic, WAL-consistent copy into the empty file
-	_, err = f.db.ExecContext(ctx, "VACUUM INTO ?", bakPath)
-	if err == nil {
-		return nil
+	defer os.Remove(tmp.Name())
+	if err = tmp.Close(); err != nil {
+		return err
 	}
-
-	// fallback: truncate WAL checkpoint, then copy file bytes
-	_, _ = f.db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
-	data, errRead := os.ReadFile(f.dbPath)
-	if errRead != nil {
-		_ = os.Remove(bakPath)
-		return fmt.Errorf("backup failed via VACUUM INTO (%w) and fallback read (%w)", err, errRead)
+	if _, err = f.db.ExecContext(ctx, "VACUUM INTO ?", tmp.Name()); err != nil {
+		return err
 	}
-	if errWrite := os.WriteFile(bakPath, data, 0o600); errWrite != nil {
-		_ = os.Remove(bakPath)
-		return fmt.Errorf("backup failed via VACUUM INTO (%w) and fallback write (%w)", err, errWrite)
-	}
-	return nil
+	return os.Rename(tmp.Name(), f.dbPath+".bak")
 }
 
 func NewFrecencyStore(dbPath string) (*FrecencyStore, error) {
@@ -132,7 +118,7 @@ func NewFrecencyStore(dbPath string) (*FrecencyStore, error) {
 }
 
 func (f *FrecencyStore) configureSQLite(ctx context.Context) error {
-	_, err := f.db.ExecContext(ctx, "PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")
+	_, err := f.db.ExecContext(ctx, "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;")
 	return err
 }
 
@@ -271,6 +257,11 @@ func (f *FrecencyStore) addColumnIfNotExists(ctx context.Context, table, column,
 	}
 	_, err = f.db.ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, colDef))
 	if err != nil {
+		// Another process may have migrated this column while the backup ran.
+		var exists bool
+		if check := f.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?) WHERE name=?)", table, column).Scan(&exists); check == nil && exists {
+			return false, nil
+		}
 		return false, err
 	}
 	return true, nil
