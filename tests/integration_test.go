@@ -54,6 +54,7 @@ func TestIntegration_ZoxideMultiWord(t *testing.T) {
 }
 
 func TestIntegration_SubshellLsofFlow(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	defer scoring.CloseGlobalFrecencyStore()
 
 	results := root.MergeResults("kill -9 $(lsof -", "spec")

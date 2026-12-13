@@ -11,6 +11,7 @@ import (
 )
 
 func TestUserCases(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	defer scoring.CloseGlobalFrecencyStore()
 
 	t.Run("1. docker rm $(docker images - -> -q top #1", func(t *testing.T) {

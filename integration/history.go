@@ -8,32 +8,55 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/versenilvis/fuzzy"
 	"github.com/versenilvis/iris/integration/shell"
 	"github.com/versenilvis/iris/internal/config"
+	"github.com/versenilvis/iris/internal/logger"
+	"github.com/versenilvis/iris/internal/scoring"
 	_ "modernc.org/sqlite"
 )
 
+const menuLimit = 100
+
 var (
+	historyPartial   bool
+	warming          chan struct{}
+	historyStore     *scoring.FrecencyStore
+	historyCursor    int64
+	shellPosition    shellCursor
+	nextVersionCheck time.Time
+	importPending    bool
 	sessionHistory   []string
 	sessionHistoryMu sync.Mutex
 
-	historyCache   []string
-	idMapCache     map[string]int
-	sourceMapCache map[string]string
-	searcherCache  *fuzzy.Searcher
-	mu             sync.Mutex
-	lastModTime    int64
-	lastHistFile   string
+	historyCache *historyIndex
+	mu           sync.Mutex
+	lastModTime  int64
+	lastHistFile string
 
 	atuinCmds     []string
 	atuinLastMod  int64
 	lastAtuinMode int = -1
 )
+
+func SetHistoryStore(store *scoring.FrecencyStore) {
+	mu.Lock()
+	defer mu.Unlock()
+	historyStore = store
+	warming = nil
+	historyCache = nil
+	historyPartial = false
+	historyCursor = 0
+	shellPosition = shellCursor{}
+	nextVersionCheck = time.Time{}
+	importPending = true
+}
 
 func RecordSessionCommand(cmd string) {
 	if strings.TrimSpace(cmd) == "" {
@@ -43,6 +66,15 @@ func RecordSessionCommand(cmd string) {
 	mu.Lock()
 	defer mu.Unlock()
 
+	if historyStore != nil {
+		persistCommand(historyStore, cmd)
+	}
+	if historyStore != nil && historyCache != nil && lastAtuinMode == 0 {
+		historyCache.place(cmd, time.Now().UnixNano(), "session", historyPartial)
+	} else {
+		historyCache = nil
+	}
+
 	sessionHistoryMu.Lock()
 	defer sessionHistoryMu.Unlock()
 
@@ -50,7 +82,24 @@ func RecordSessionCommand(cmd string) {
 		return
 	}
 	sessionHistory = append(sessionHistory, cmd)
-	historyCache = nil // invalidate to merge session history on next search
+}
+
+func persistCommand(store *scoring.FrecencyStore, cmd string) {
+	// SQLite can stay in its busy handler after a context deadline. Let a
+	// contended write finish without holding Enter behind another terminal.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := store.RecordHistory(ctx, cmd); err != nil {
+			logger.Warnf("Cannot persist history: %v", err)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Millisecond):
+	}
 }
 
 type HistResult struct {
@@ -59,11 +108,6 @@ type HistResult struct {
 	FuzzyScore int
 	Source     string
 	Tier       int
-}
-
-func init() {
-	idMapCache = make(map[string]int)
-	sourceMapCache = make(map[string]string)
 }
 
 func normalizeHistoryCommand(s string) string {
@@ -126,18 +170,59 @@ func loadAtuinCmds() ([]string, error) {
 
 var fishHistoryEscapes = strings.NewReplacer(`\\`, `\`, `\n`, "\n")
 
-func zshHistoryEntry(scanner *bufio.Scanner, line string) string {
-	if strings.HasPrefix(line, ": ") {
-		if _, command, ok := strings.Cut(line, ";"); ok {
-			line = command
+func readShellHistory(scanner *bufio.Scanner, name string) []scoring.HistoryEntry {
+	var entries []scoring.HistoryEntry
+	var timestamp int64
+	for scanner.Scan() {
+		line := scanner.Text()
+		cmd := line
+		switch name {
+		case "zsh":
+			if header, ok := strings.CutPrefix(line, ": "); ok {
+				meta, body, found := strings.Cut(header, ";")
+				seconds, _, extended := strings.Cut(meta, ":")
+				if found && extended {
+					timestamp, _ = strconv.ParseInt(seconds, 10, 64)
+					cmd = body
+				}
+			}
+			cmd = zshHistoryEntry(scanner, cmd)
+		case "bash":
+			if seconds, ok := strings.CutPrefix(line, "#"); ok {
+				if value, err := strconv.ParseInt(seconds, 10, 64); err == nil {
+					timestamp = value
+					continue
+				}
+			}
+		case "fish":
+			if body, ok := strings.CutPrefix(line, "- cmd: "); ok {
+				cmd = fishHistoryEscapes.Replace(body)
+			} else {
+				if seconds, ok := strings.CutPrefix(line, "  when: "); ok && len(entries) > 0 {
+					when, _ := strconv.ParseInt(seconds, 10, 64)
+					entries[len(entries)-1].RanAtNS = when * int64(time.Second)
+				}
+				continue
+			}
 		}
+		if strings.TrimSpace(cmd) != "" {
+			entries = append(entries, scoring.HistoryEntry{Cmd: normalizeHistoryCommand(cmd), RanAtNS: timestamp * int64(time.Second)})
+		}
+		timestamp = 0
 	}
+	return entries
+}
+
+func zshHistoryEntry(scanner *bufio.Scanner, line string) string {
 	if !strings.HasSuffix(line, "\\") {
 		return line
 	}
 	// Zsh adds one backslash for each embedded newline, even after a literal backslash.
 	var entry strings.Builder
-	for strings.HasSuffix(line, "\\") && scanner.Scan() {
+	for strings.HasSuffix(line, "\\") {
+		if !scanner.Scan() {
+			return ""
+		}
 		entry.WriteString(line[:len(line)-1])
 		entry.WriteByte('\n')
 		line = scanner.Text()
@@ -146,13 +231,184 @@ func zshHistoryEntry(scanner *bufio.Scanner, line string) string {
 	return entry.String()
 }
 
-func SearchHistory(query string, aliases map[string]string) ([]HistResult, error) {
-	mu.Lock()
-	defer mu.Unlock()
-
-	home, err := os.UserHomeDir()
+func shellHistory(path, name string) ([]scoring.HistoryEntry, error) {
+	file, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(nil, 4*1024*1024)
+	entries := readShellHistory(scanner, name)
+	return entries, scanner.Err()
+}
+
+func loadHistory(ctx context.Context, path, name string, recent bool) ([]scoring.HistoryEntry, error) {
+	historyPartial = false
+	if historyStore == nil {
+		entries, err := shellHistory(path, name)
+		slices.Reverse(entries)
+		return entries, err
+	}
+	var fallback []scoring.HistoryEntry
+	if importPending {
+		entries, err := importShell(ctx, path, name)
+		if err != nil {
+			logger.Warnf("Cannot import shell history: %v", err)
+			slices.Reverse(entries)
+			fallback = entries
+		}
+	}
+	limit := -1
+	if recent && len(fallback) == 0 && len(sessionHistory) == 0 {
+		limit = menuLimit
+	}
+	// Read the cursor first so a concurrent insert can never be skipped.
+	var err error
+	historyCursor, err = historyStore.HistoryCursor(ctx)
+	if err == nil {
+		var stored []scoring.HistoryEntry
+		stored, err = historyStore.RecentHistory(ctx, limit)
+		if err == nil {
+			historyPartial = len(stored) == limit
+			return append(stored, fallback...), nil
+		}
+	}
+	logger.Warnf("Cannot load IRIS history: %v", err)
+	entries, readErr := shellHistory(path, name)
+	slices.Reverse(entries)
+	return entries, readErr
+}
+
+func importShell(ctx context.Context, path, name string) ([]scoring.HistoryEntry, error) {
+	if shellPosition.info == nil && historyCache == nil {
+		shellPosition.ShellOffset = historyStore.ShellOffset(ctx, path, name)
+	}
+	entries, next, err := shellDelta(path, name, shellPosition)
+	if err != nil {
+		return nil, err
+	}
+	if historyCache != nil {
+		entries = slices.DeleteFunc(entries, func(e scoring.HistoryEntry) bool { return historyCache.sources[e.Cmd] == "session" })
+	}
+	var checkpoint *scoring.ShellOffset
+	changed := next.Size != shellPosition.Size || next.Modified != shellPosition.Modified || next.FileID != shellPosition.FileID
+	if next.info != nil && changed && (len(entries) > 0 || shellPosition.info == nil) {
+		checkpoint = &next.ShellOffset
+	}
+	if err = historyStore.ImportShellHistory(ctx, entries, path, name, checkpoint); err != nil {
+		return entries, err
+	}
+	shellPosition = next
+	importPending = false
+	return nil, nil
+}
+
+type historyIndex struct {
+	commands []string
+	times    []int64
+	ids      map[string]int
+	sources  map[string]string
+	searcher *fuzzy.Searcher
+}
+
+func newHistoryIndex(entries []scoring.HistoryEntry, session, atuin []string, atuinMode int, persistent bool) *historyIndex {
+	idx := &historyIndex{
+		commands: make([]string, 0, len(entries)),
+		times:    make([]int64, 0, len(entries)),
+		ids:      make(map[string]int, len(entries)),
+		sources:  make(map[string]string, len(entries)),
+	}
+	add := func(cmd, source string, ts int64) {
+		if _, ok := idx.sources[cmd]; ok {
+			return
+		}
+		idx.sources[cmd] = source
+		idx.commands = append(idx.commands, cmd)
+		idx.times = append(idx.times, ts)
+	}
+
+	// A persisted session command keeps its database position across terminals.
+	var persisted map[string]bool
+	if persistent && atuinMode == 0 && len(session) > 0 {
+		persisted = make(map[string]bool, len(entries))
+		for _, entry := range entries {
+			persisted[entry.Cmd] = true
+		}
+	}
+	for _, cmd := range slices.Backward(session) {
+		if !persisted[cmd] {
+			add(cmd, "session", time.Now().UnixNano())
+		}
+	}
+	if atuinMode > 0 {
+		for _, cmd := range slices.Backward(atuin) {
+			add(cmd, "atuin", 0)
+			idx.sources[cmd] = "atuin"
+		}
+	}
+	for _, entry := range entries {
+		add(entry.Cmd, "history", entry.RanAtNS)
+	}
+	for _, cmd := range session {
+		if idx.sources[cmd] == "history" {
+			idx.sources[cmd] = "session"
+		}
+	}
+	for i, cmd := range idx.commands {
+		idx.ids[cmd] = len(idx.commands) - i
+	}
+	return idx
+}
+
+func WarmHistorySearch() {
+	mu.Lock()
+	if !historyPartial || historyStore == nil || warming != nil || len(sessionHistory) != 0 {
+		mu.Unlock()
+		return
+	}
+	store, cursor := historyStore, historyCursor
+	done := make(chan struct{})
+	warming = done
+	mu.Unlock()
+
+	// Build the full index without blocking navigation through recent commands.
+	entries, err := store.History(context.Background())
+	var idx *historyIndex
+	if err == nil {
+		idx = newHistoryIndex(entries, nil, nil, 0, true)
+		idx.searcher = fuzzy.NewPlainSearcher(idx.commands)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	defer close(done)
+	if warming != done {
+		return
+	}
+	warming = nil
+	if err != nil || !historyPartial || historyCursor != cursor || len(sessionHistory) != 0 {
+		return
+	}
+	historyCache = idx
+	historyPartial = false
+}
+
+func SearchHistory(query string, aliases map[string]string) ([]HistResult, error) {
+	mu.Lock()
+	if query != "" && warming != nil {
+		done := warming
+		mu.Unlock()
+		<-done
+		mu.Lock()
+	}
+	defer mu.Unlock()
+
+	home, homeErr := os.UserHomeDir()
+	if homeErr != nil {
+		return nil, homeErr
 	}
 
 	shellName := "bash"
@@ -176,9 +432,10 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 
 	if histFile != lastHistFile {
 		historyCache = nil
-		idMapCache = make(map[string]int)
 		lastModTime = 0
 		lastHistFile = histFile
+		shellPosition = shellCursor{}
+		importPending = true
 	}
 
 	atuinMode := config.Get().Core.Atuin
@@ -202,132 +459,71 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 		}
 	}
 
+	atuinOnly := atuinMode == 1 && len(atuinCmds) > 0
+	ctx := context.Background()
+	changed := false
 	if info, err := os.Stat(histFile); err == nil {
-		if info.ModTime().UnixNano() > lastModTime {
-			historyCache = nil // force reload
-			idMapCache = make(map[string]int)
-			lastModTime = info.ModTime().UnixNano()
+		changed = info.ModTime().UnixNano() != lastModTime
+		if prev := shellPosition.info; prev != nil {
+			changed = changed || info.Size() != prev.Size() || !os.SameFile(info, prev)
+		}
+		lastModTime = info.ModTime().UnixNano()
+	} else if os.IsNotExist(err) {
+		shellPosition = shellCursor{}
+		lastModTime = 0
+	}
+	if changed {
+		importPending = true
+		if historyStore == nil || atuinMode != 0 {
+			historyCache = nil
 		}
 	}
-
-	// lazy load history if cache is empty
-	if len(historyCache) == 0 {
-		file, err := os.Open(histFile)
-		if err != nil && !os.IsNotExist(err) {
-			return nil, err
-		}
-		if file != nil {
-			defer func() { _ = file.Close() }()
-		}
-
-		var allCmds []string
-		if atuinMode == 1 && len(atuinCmds) > 0 {
-			// atuin only — prepend newest-first so the merge loop below works
-			allCmds = atuinCmds
-		} else {
-			if file != nil {
-				scanner := bufio.NewScanner(file)
-				scanner.Buffer(nil, 4*1024*1024)
-				for scanner.Scan() {
-					line := scanner.Text()
-					cmd := line
-
-					if shellName == "zsh" {
-						cmd = zshHistoryEntry(scanner, line)
-					} else if shellName == "bash" {
-						if strings.HasPrefix(line, "#") && len(line) > 1 {
-							isTimestamp := true
-							for _, c := range line[1:] {
-								if c < '0' || c > '9' {
-									isTimestamp = false
-									break
-								}
-							}
-							if isTimestamp {
-								continue
-							}
-						}
-					} else if shellName == "fish" {
-						if after, ok := strings.CutPrefix(line, "- cmd: "); ok {
-							cmd = fishHistoryEscapes.Replace(after)
-						} else {
-							continue
-						}
-					}
-
-					if strings.TrimSpace(cmd) != "" {
-						cmd = normalizeHistoryCommand(cmd)
-						allCmds = append(allCmds, cmd)
-					}
-				}
-				if scanner.Err() != nil {
-					_ = scanner.Err()
-				}
-			}
-			// mode 2: append atuin (newer, higher priority) after shell file
-			if atuinMode == 2 && len(atuinCmds) > 0 {
-				allCmds = append(allCmds, atuinCmds...)
-			}
-		}
-
-		// build historyCache backwards so newest commands come first
-		seen := make(map[string]bool)
-		atuinSeen := make(map[string]bool)
-		for _, c := range atuinCmds {
-			atuinSeen[c] = true
-		}
-
+	if historyPartial && query != "" {
 		historyCache = nil
-		idMapCache = make(map[string]int)
-		sourceMapCache = make(map[string]string)
-
-		currentID := len(sessionHistory) + len(allCmds)
+	}
+	if historyStore != nil && !atuinOnly && historyCache != nil {
+		if atuinMode == 0 && importPending {
+			if _, err := importShell(ctx, histFile, shellName); err == nil {
+				changed = true
+			}
+		}
+		if changed || query == "" || time.Now().After(nextVersionCheck) {
+			nextVersionCheck = time.Now().Add(250 * time.Millisecond)
+			if atuinMode == 0 {
+				if err := syncHistory(ctx); err != nil {
+					nextVersionCheck = time.Time{}
+				}
+			} else if id, err := historyStore.HistoryCursor(ctx); err == nil && id != historyCursor {
+				historyCache = nil
+			}
+		}
+	}
+	if historyCache == nil {
+		var entries []scoring.HistoryEntry
+		var err error
+		if !atuinOnly {
+			entries, err = loadHistory(ctx, histFile, shellName, query == "" && atuinMode == 0)
+			if err != nil {
+				return nil, err
+			}
+		}
 
 		sessionHistoryMu.Lock()
-		for _, cmd := range slices.Backward(sessionHistory) {
-
-			if !seen[cmd] {
-				historyCache = append(historyCache, cmd)
-				seen[cmd] = true
-				idMapCache[cmd] = currentID
-				if atuinSeen[cmd] {
-					sourceMapCache[cmd] = "atuin"
-				} else {
-					sourceMapCache[cmd] = "session"
-				}
-				currentID--
-			}
-		}
+		historyCache = newHistoryIndex(entries, sessionHistory, atuinCmds, atuinMode, historyStore != nil)
 		sessionHistoryMu.Unlock()
 
-		for _, cmd := range slices.Backward(allCmds) {
-
-			if !seen[cmd] {
-				historyCache = append(historyCache, cmd)
-				seen[cmd] = true
-				idMapCache[cmd] = currentID
-				if atuinSeen[cmd] {
-					sourceMapCache[cmd] = "atuin"
-				} else {
-					sourceMapCache[cmd] = "history"
-				}
-				currentID--
-			}
-		}
-
-		searcherCache = fuzzy.NewPlainSearcher(historyCache)
 	}
 
 	if query == "" {
 		var results []HistResult
-		limit := min(len(historyCache), 100)
+		limit := min(len(historyCache.commands), menuLimit)
 
 		for i := range limit {
-			cmd := historyCache[i]
+			cmd := historyCache.commands[i]
 			results = append(results, HistResult{
-				ID:     idMapCache[cmd],
+				ID:     historyCache.ids[cmd],
 				Cmd:    cmd,
-				Source: sourceMapCache[cmd],
+				Source: historyCache.sources[cmd],
 			})
 		}
 		return results, nil
@@ -362,7 +558,7 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 	addMatches := func(q string) {
 		qLow := strings.ToLower(q)
 
-		// extract pure substring matches (all words present) based strictly on recency order (historyCache is newest-first)
+		// extract pure substring matches (all words present) based strictly on recency order (historyCache.commands is newest-first)
 		// this ensures that long commands with exact substrings are never truncated by the fuzzy searcher's limit
 		strictMatches := 0
 		words := strings.Fields(qLow)
@@ -370,7 +566,7 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 			words = []string{qLow}
 		}
 
-		for _, cmd := range historyCache {
+		for _, cmd := range historyCache.commands {
 			if seenCmds[cmd] {
 				continue
 			}
@@ -390,10 +586,10 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 
 			seenCmds[cmd] = true
 			results = append(results, HistResult{
-				ID:         idMapCache[cmd],
+				ID:         historyCache.ids[cmd],
 				Cmd:        cmd,
 				FuzzyScore: 10000,
-				Source:     sourceMapCache[cmd],
+				Source:     historyCache.sources[cmd],
 			})
 			strictMatches++
 			if strictMatches >= 200 {
@@ -401,7 +597,10 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 			}
 		}
 
-		matches := searcherCache.SearchWithScores(q, &fuzzy.SearchOptions{Limit: 1000})
+		if historyCache.searcher == nil {
+			historyCache.searcher = fuzzy.NewPlainSearcher(historyCache.commands)
+		}
+		matches := historyCache.searcher.SearchWithScores(q, &fuzzy.SearchOptions{Limit: 1000})
 		for _, m := range matches {
 			if seenCmds[m.Str] {
 				continue
@@ -415,10 +614,10 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 
 			seenCmds[m.Str] = true
 			results = append(results, HistResult{
-				ID:         idMapCache[m.Str],
+				ID:         historyCache.ids[m.Str],
 				Cmd:        m.Str,
 				FuzzyScore: m.Score,
-				Source:     sourceMapCache[m.Str],
+				Source:     historyCache.sources[m.Str],
 			})
 		}
 	}
@@ -428,7 +627,7 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 		if altQLow == "" {
 			return
 		}
-		for _, cmd := range historyCache {
+		for _, cmd := range historyCache.commands {
 			if seenCmds[cmd] {
 				continue
 			}
@@ -436,10 +635,10 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 			if cmdLow == altQLow || strings.HasPrefix(cmdLow, altQLow+" ") || (strings.Contains(altQLow, " ") && strings.HasPrefix(cmdLow, altQLow)) {
 				seenCmds[cmd] = true
 				results = append(results, HistResult{
-					ID:         idMapCache[cmd],
+					ID:         historyCache.ids[cmd],
 					Cmd:        cmd,
 					FuzzyScore: 10000,
-					Source:     sourceMapCache[cmd],
+					Source:     historyCache.sources[cmd],
 				})
 			}
 		}
