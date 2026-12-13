@@ -85,7 +85,7 @@ func TestHistoryPasteNavigation(t *testing.T) {
 	t.Setenv("IRIS_TUI_PROMPT", prompt)
 	term := startWithHistory(t, "echo ")
 	long := "echo " + strings.Repeat("q", cols+20)
-	paste := "echo first\necho second \\\npart\n" + long
+	paste := "echo first\n  echo second\n" + long
 	for _, key := range []tuitest.Key{tuitest.Key("\x1b[200~" + paste + "\x1b[201~"), "\r"} {
 		if err := term.SendKeys(key); err != nil {
 			t.Fatal(err)
@@ -94,13 +94,15 @@ func TestHistoryPasteNavigation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	wrapped := strings.Replace(paste, long, long[:cols]+"\n"+long[cols:], 1)
 	for i, step := range []struct {
 		key  tuitest.Key
 		want string
 	}{
-		{tuitest.Up, long},
-		{tuitest.Up, "echo second part"},
-		{tuitest.Down, long},
+		{tuitest.Up, wrapped},
+		{tuitest.Up, "echo foxtrot"},
+		{tuitest.Down, wrapped},
+		{tuitest.Tab, wrapped},
 	} {
 		if err := term.SendKeys(step.key); err != nil {
 			t.Fatal(err)
@@ -109,10 +111,21 @@ func TestHistoryPasteNavigation(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := screen(term)
-		assertBoxIntact(t, term, 5, "after navigating")
-		if strings.Count(got, "╭") != 1 || strings.Count(got, "│") != 10 ||
-			strings.Count(got, prompt) != 2 || !strings.Contains(strings.ReplaceAll(got, "\n", ""), "> "+step.want) {
+		parts := strings.Split(got, prompt)
+		if len(parts) != 3 || !strings.HasPrefix(parts[2], step.want) {
 			t.Fatalf("broken history preview at step %d:\n%s", i, got)
+		}
+		if step.key == tuitest.Tab {
+			if parts[2] != wrapped {
+				t.Fatalf("Tab left stale output:\n%s", got)
+			}
+			continue
+		}
+		assertBoxIntact(t, term, 5, "after navigating")
+		input, menu, _ := strings.Cut(parts[2], "╭")
+		if strings.TrimRight(input, " \n") != step.want || strings.Count(got, "╭") != 1 ||
+			strings.Count(got, "│") != 10 || !strings.Contains(menu, "echo first ↵   echo second ↵") {
+			t.Fatalf("broken menu at step %d:\n%s", i, got)
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bufio"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -162,5 +163,23 @@ func TestSearchHistory_FuzzyMatchPreserved(t *testing.T) {
 
 	if results[0].Cmd != "git commit -m \"initial commit\"" {
 		t.Errorf("expected 'git commit -m \"initial commit\"' at index 0, got %q", results[0].Cmd)
+	}
+}
+
+func TestMultilineHistoryFiles(t *testing.T) {
+	const want = "echo first\n  echo second \\\n  third; echo last"
+	zsh := ": 1700000000:0;" + strings.ReplaceAll(want, "\n", "\\\n") + "\necho next\n"
+	scanner := bufio.NewScanner(strings.NewReader(zsh))
+	if !scanner.Scan() {
+		t.Fatal("missing entry")
+	}
+	if got := zshHistoryEntry(scanner, scanner.Text()); got != want {
+		t.Fatalf("zsh history = %q, want %q", got, want)
+	}
+	if !scanner.Scan() || scanner.Text() != "echo next" {
+		t.Fatal("consumed the next history entry")
+	}
+	if got := fishHistoryEscapes.Replace(`echo first\n  echo second \\\n  third; echo last`); got != want {
+		t.Fatalf("fish history = %q, want %q", got, want)
 	}
 }

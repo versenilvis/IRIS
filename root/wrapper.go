@@ -577,14 +577,24 @@ func runWrapper() {
 	var suggestionsEnabled atomic.Bool
 	suggestionsEnabled.Store(config.Get().UI.GhostText != config.GhostTextIndividual)
 
+	var pasteEnabled atomic.Bool
+	replaceInputLine := func(text string) []byte {
+		if text == naiveBuffer && cursorOffset == 0 {
+			return []byte{}
+		}
+		return replaceInput(getShellName(), naiveBuffer, text, cursorOffset, pasteEnabled.Load())
+	}
+
 	previewSelection := func(selectedCmd string, replaceLine bool) {
 		bufferMu.Lock()
 		var toWrite []byte
 		if replaceLine && selectedCmd != "" {
-			safeSelected := sanitizePTYText(selectedCmd)
-			naiveBuffer = safeSelected
-			toWrite = shell.ReplaceLine([]byte(safeSelected), cursorOffset)
-			cursorOffset = 0
+			safeSelected := historyText(selectedCmd)
+			toWrite = replaceInputLine(safeSelected)
+			if toWrite != nil {
+				naiveBuffer = safeSelected
+				cursorOffset = 0
+			}
 		}
 		bufCopy := naiveBuffer
 		offsetCopy := cursorOffset
@@ -602,6 +612,9 @@ func runWrapper() {
 			writeStdout([]byte(b.String()))
 		}
 		if len(toWrite) > 0 {
+			if strings.Contains(bufCopy, "\n") {
+				writeStdout([]byte(overlay.Clear()))
+			}
 			_, _ = ptmx.Write(toWrite)
 			overlay.SetScreenLine(bufCopy)
 			// A wrapped selection can overwrite the box until the shell finishes repainting.
@@ -700,6 +713,9 @@ func runWrapper() {
 				if enter {
 					writeStdout([]byte(overlay.ClearAndDisable()))
 				}
+			}
+			if enabled, ok := pasteMode(altScreenCarry, chunk); ok {
+				pasteEnabled.Store(enabled)
 			}
 			altScreenCarry = keepAltScreenCarry(chunk)
 
@@ -1142,7 +1158,7 @@ func runWrapper() {
 	// for most cases, I just handle the already have terminal shortcuts
 	// for some shortcuts like tab, enter, shift tab, ctrl r,
 	// they have a little bit different behavior to match our tool
-	inBracketedPaste := false
+	var paste []byte
 	for {
 		inputSlice := make([]byte, 128)
 		n, err := stdinFile.Read(inputSlice)
@@ -1152,7 +1168,7 @@ func runWrapper() {
 
 		if n > 0 {
 			if isExecuting() {
-				inBracketedPaste = false
+				paste = nil
 				_, _ = ptmx.Write(inputSlice[:n])
 				continue
 			}
@@ -1161,6 +1177,33 @@ func runWrapper() {
 			for i := 0; i < n; i++ {
 				b := inputSlice[i]
 				intercepted = false
+
+				// A paste may span reads. Its contents are editor input, never Iris keybindings.
+				if paste != nil {
+					paste = append(paste, b)
+					if bytes.HasSuffix(paste, []byte(pasteEnd)) {
+						text := string(paste[len(pasteStart) : len(paste)-len(pasteEnd)])
+						text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+						bufferMu.Lock()
+						line := []rune(naiveBuffer)
+						pos := max(0, len(line)-cursorOffset)
+						naiveBuffer = string(line[:pos]) + text + string(line[pos:])
+						bufferMu.Unlock()
+						_, _ = ptmx.Write(paste)
+						paste = nil
+						shouldOverlayDraw = true
+					}
+					continue
+				}
+				if b == '\033' && bytes.HasPrefix(inputSlice[i:n], []byte(pasteStart)) {
+					paste = []byte(pasteStart)
+					i += len(pasteStart) - 1
+					writeStdout([]byte(overlay.ClearAndDisable()))
+					userNavigated.Store(false)
+					historyPreviewOnly.Store(false)
+					shouldOverlayDraw = false
+					continue
+				}
 
 				// while an auto-update confirm prompt is pending, every
 				// byte goes to it instead of normal key handling
@@ -1202,9 +1245,13 @@ func runWrapper() {
 					activeModeMu.Unlock()
 					if userNavigated.Load() {
 						bufferMu.Lock()
-						safeQuery := sanitizePTYText(overlay.GetTypedQuery())
+						safeQuery := historyText(overlay.GetTypedQuery())
+						replace := replaceInputLine(safeQuery)
+						if replace == nil {
+							bufferMu.Unlock()
+							continue
+						}
 						naiveBuffer = safeQuery
-						replace := shell.ReplaceLine([]byte(safeQuery), cursorOffset)
 						cursorOffset = 0
 						bufferMu.Unlock()
 						_, _ = ptmx.Write(replace)
@@ -1333,8 +1380,12 @@ func runWrapper() {
 						body := strings.TrimSuffix(newBuffer, tail)
 						isDir := strings.HasSuffix(body, "/") || strings.HasSuffix(body, "\\")
 						refresh := isDir || (currentMode == "spec" && !suggestion.IsFile)
+						replace := replaceInputLine(newBuffer)
+						if replace == nil {
+							bufferMu.Unlock()
+							continue
+						}
 						naiveBuffer = newBuffer
-						replace := shell.ReplaceLine([]byte(newBuffer), cursorOffset)
 						for range newOffset {
 							replace = append(replace, 0x1b, '[', 'D')
 						}
@@ -1456,12 +1507,18 @@ func runWrapper() {
 								selectedCmd = s + " "
 							}
 						}
+						if currentMode == "history" {
+							selectedCmd = historyText(selectedCmd)
+						} else {
+							selectedCmd = sanitizePTYText(selectedCmd)
+						}
 						bufferMu.Lock()
-						offset := cursorOffset
+						replace := replaceInputLine(selectedCmd)
 						bufferMu.Unlock()
-						selectedCmd = sanitizePTYText(selectedCmd)
-						// update the line first
-						_, _ = ptmx.Write(shell.ReplaceLine([]byte(selectedCmd), offset))
+						if replace == nil {
+							continue
+						}
+						_, _ = ptmx.Write(replace)
 						cmdToSubmit = selectedCmd
 					} else {
 						bufferMu.Lock()
@@ -1508,10 +1565,6 @@ func runWrapper() {
 
 					if !needsMore {
 						integration.RecordSessionCommand(fullCmd)
-						if inBracketedPaste {
-							spec.ApplySessionEnvFromCommand(fullCmd)
-							spec.RecordUsedVarsFromCommand(fullCmd)
-						}
 						isCommandActive.Store(true)
 					}
 					activeModeMu.Lock()
@@ -1531,18 +1584,6 @@ func runWrapper() {
 						_, _ = ptmx.Write(inputSlice[i : i+consumedRel])
 						i += consumedRel - 1
 						continue
-					}
-
-					// check for bracketed paste start/end
-					if i+5 < n && inputSlice[i+1] == '[' && inputSlice[i+2] == '2' && inputSlice[i+3] == '0' {
-						if (inputSlice[i+4] == '0' || inputSlice[i+4] == '1') && inputSlice[i+5] == '~' {
-							intercepted = true
-							inBracketedPaste = inputSlice[i+4] == '0'
-							logger.Debugf("Intercepted bracketed paste event inPaste=%v", inBracketedPaste)
-							_, _ = ptmx.Write(inputSlice[i : i+6])
-							i += 5
-							continue
-						}
 					}
 
 					isNavUp, navConsumed := config.MatchKey(inputSlice[i:], config.Get().Keybindings.NavigateUp)
@@ -1644,10 +1685,14 @@ func runWrapper() {
 							if overlay.IsVisible() && isHistMode && userNavigated.Load() && !historyPreviewOnly.Load() {
 								intercepted = true
 								historyPreviewOnly.Store(true)
-								typedQuery := overlay.GetTypedQuery()
+								typedQuery := historyText(overlay.GetTypedQuery())
 								bufferMu.Lock()
+								replace := replaceInputLine(typedQuery)
+								if replace == nil {
+									bufferMu.Unlock()
+									continue
+								}
 								naiveBuffer = typedQuery
-								replace := shell.ReplaceLine([]byte(typedQuery), cursorOffset)
 								cursorOffset = 0
 								bufferMu.Unlock()
 
@@ -1753,7 +1798,7 @@ func runWrapper() {
 				if !intercepted {
 					historyPreviewOnly.Store(false)
 					bufferMu.Lock()
-					decision := HandleAutoclose(b, naiveBuffer, cursorOffset, config.Get().Core.AutoClose, inBracketedPaste || n > 1, isAltScreenActive.Load(), bufferSynced.Load())
+					decision := HandleAutoclose(b, naiveBuffer, cursorOffset, config.Get().Core.AutoClose, n > 1, isAltScreenActive.Load(), bufferSynced.Load())
 					if decision.Action != AutocloseNone {
 						naiveBuffer = decision.NewBuffer
 						cursorOffset = decision.NewOffset
@@ -1858,7 +1903,7 @@ func runWrapper() {
 							// expand alias on space, but only when typing manually (not pasting)
 							// and only if expand-alias configuration is enabled
 							bufferMu.Lock()
-							isSpaceAlias := config.Get().Core.ExpandAlias && !inBracketedPaste && b == ' ' && naiveBuffer != "" && !strings.Contains(naiveBuffer, " ")
+							isSpaceAlias := config.Get().Core.ExpandAlias && b == ' ' && naiveBuffer != "" && !strings.Contains(naiveBuffer, " ")
 							var target string
 							var ok bool
 							if isSpaceAlias {

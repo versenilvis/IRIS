@@ -245,11 +245,32 @@ func (o *Overlay) SetCursorOffset(offset int) {
 	o.CursorAtEnd = offset == 0
 }
 
+// Count explicit line breaks as a move to column zero on the next terminal row.
+func inputPosition(prompt int, line string) int {
+	if !strings.Contains(line, "\n") {
+		return prompt + lipgloss.Width(line)
+	}
+	width := termWidth()
+	pos := prompt
+	for {
+		part, rest, more := strings.Cut(line, "\n")
+		pos += lipgloss.Width(part)
+		if !more {
+			return pos
+		}
+		pos = (pos/width + 1) * width
+		line = rest
+	}
+}
+
 func (o *Overlay) rowsBelowCursor() int {
+	if o.cursorOffset == 0 {
+		return 0
+	}
 	runes := []rune(o.ScreenLine)
 	end := len(runes) - min(o.cursorOffset, len(runes))
-	return inputRows(o.PromptLen+lipgloss.Width(o.ScreenLine)) -
-		inputRows(o.PromptLen+lipgloss.Width(string(runes[:end])))
+	return inputRows(inputPosition(o.PromptLen, o.ScreenLine)) -
+		inputRows(inputPosition(o.PromptLen, string(runes[:end])))
 }
 
 func (o *Overlay) SetPromptLen(l int) {
@@ -507,6 +528,10 @@ func (o *Overlay) GetGhostText(buffer string, cursorAtEnd bool) string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
+	return o.ghostText(buffer, cursorAtEnd)
+}
+
+func (o *Overlay) ghostText(buffer string, cursorAtEnd bool) string {
 	if !o.Visible || len(o.Items) == 0 || !cursorAtEnd || buffer == "" {
 		return ""
 	}
@@ -518,7 +543,7 @@ func (o *Overlay) GetGhostText(buffer string, cursorAtEnd bool) string {
 		topCmd = o.Items[0].Cmd
 	}
 
-	if strings.HasPrefix(strings.ToLower(topCmd), strings.ToLower(buffer)) {
+	if len(topCmd) >= len(buffer) && !strings.ContainsAny(topCmd, "\r\n\t") && strings.EqualFold(topCmd[:len(buffer)], buffer) {
 		return topCmd[len(buffer):]
 	}
 	return ""
@@ -537,7 +562,7 @@ func (o *Overlay) clearGhostTextAtEnd(s *strings.Builder, padLen int) {
 			s.WriteString(ansi.CursorDown(rows))
 		}
 		s.WriteString("\r")
-		if col := (o.PromptLen + lipgloss.Width(o.ScreenLine)) % termWidth(); col > 0 {
+		if col := inputPosition(o.PromptLen, o.ScreenLine) % termWidth(); col > 0 {
 			s.WriteString(ansi.CursorForward(col))
 		}
 	}
@@ -572,22 +597,11 @@ func (o *Overlay) RenderGhostText(buffer string, userNavigated bool, cursorAtEnd
 	}
 
 	var s strings.Builder
-	ghostText := ""
-	if cursorAtEnd && buffer != "" {
-		var topCmd string
-		if o.Cursor >= 0 && o.Cursor < len(o.Items) {
-			topCmd = o.Items[o.Cursor].Cmd
-		} else {
-			topCmd = o.Items[0].Cmd
-		}
-		if strings.HasPrefix(strings.ToLower(topCmd), strings.ToLower(buffer)) {
-			ghostText = topCmd[len(buffer):]
-		}
-	}
+	ghostText := o.ghostText(buffer, cursorAtEnd)
 
 	if ghostText != "" {
 		width := termWidth()
-		totalCol := o.PromptLen + lipgloss.Width(buffer)
+		totalCol := inputPosition(o.PromptLen, buffer)
 		cursorCol := totalCol
 		if width > 0 {
 			cursorCol = totalCol % width
@@ -617,7 +631,7 @@ func (o *Overlay) RenderGhostText(buffer string, userNavigated bool, cursorAtEnd
 			s.WriteString(ansi.CursorDown(rows))
 		}
 		s.WriteString("\r")
-		if col := (o.PromptLen + lipgloss.Width(o.ScreenLine)) % termWidth(); col > 0 {
+		if col := inputPosition(o.PromptLen, o.ScreenLine) % termWidth(); col > 0 {
 			s.WriteString(ansi.CursorForward(col))
 		}
 	}
@@ -652,6 +666,8 @@ func termHeight() int {
 	return h
 }
 
+var menuText = strings.NewReplacer("\r\n", " ↵ ", "\n", " ↵ ", "\r", " ↵ ", "\t", "    ")
+
 func renderMatchedTitle(title, typed string, selected bool, w int) string {
 	t := config.Theme()
 	textColor := t.Text
@@ -666,7 +682,7 @@ func renderMatchedTitle(title, typed string, selected bool, w int) string {
 		match = match.Background(lipgloss.Color(t.SelBg))
 	}
 
-	display := fixedWidth(title, w)
+	display := fixedWidth(menuText.Replace(title), w)
 
 	if typed == "" || !strings.HasPrefix(strings.ToLower(display), strings.ToLower(typed)) {
 		return base.Render(display)
@@ -699,7 +715,7 @@ func (o *Overlay) draw() string {
 	var s strings.Builder
 	s.WriteString(ansi.ResetModeAutoWrap)
 
-	typedLen := lipgloss.Width(o.ScreenLine)
+	totalCol := inputPosition(o.PromptLen, o.ScreenLine)
 	width := termWidth()
 
 	// ComputeCursorCol returns the total visual width, not the column on the
@@ -721,9 +737,8 @@ func (o *Overlay) draw() string {
 	// current line. When the prompt is wider than the terminal the cursor has
 	// wrapped, so using PromptLen directly overflows the screen and the box
 	// lands at the wrong horizontal position.
-	totalCol := o.PromptLen + typedLen
 	runes := []rune(o.ScreenLine)
-	cursorTotalCol := o.PromptLen + lipgloss.Width(string(runes[:len(runes)-min(o.cursorOffset, len(runes))]))
+	cursorTotalCol := inputPosition(o.PromptLen, string(runes[:len(runes)-min(o.cursorOffset, len(runes))]))
 	cursorCol := cursorTotalCol
 	if width > 0 {
 		cursorCol = cursorTotalCol % width
@@ -744,7 +759,7 @@ func (o *Overlay) draw() string {
 		o.anchorCol = targetCol
 		o.hasAnchor = true
 	}
-	logger.Debugf("Overlay draw: pLen=%d, typedLen=%d, totalCol=%d, cursorCol=%d, targetCol=%d, width=%d", o.PromptLen, typedLen, totalCol, cursorCol, targetCol, width)
+	logger.Debugf("Overlay draw: pLen=%d, totalCol=%d, cursorCol=%d, targetCol=%d, width=%d", o.PromptLen, totalCol, cursorCol, targetCol, width)
 
 	// The box is placed relative to the cursor, so a change in how many rows the
 	// input wraps onto moves it. Whatever the previous box covered and this one
@@ -753,7 +768,7 @@ func (o *Overlay) draw() string {
 	wrapShift := int(lastDrawnInputRows.Load()) - rowsNow
 	lastDrawnInputRows.Store(int32(rowsNow))
 
-	if wrapShift < 0 && o.CursorAtEnd {
+	if wrapShift < 0 && o.CursorAtEnd && !strings.Contains(o.ScreenLine, "\n") {
 		// the input grew onto the row the old top border was on, and the shell
 		// redraw stops where the text stops. Start past the ghost text so the
 		// hint written just before this survives.
