@@ -39,7 +39,7 @@ func RecordSessionCommand(cmd string) {
 	if strings.TrimSpace(cmd) == "" {
 		return
 	}
-	cmd = sanitizeUTF8(cmd)
+	cmd = normalizeHistoryCommand(cmd)
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -66,7 +66,13 @@ func init() {
 	sourceMapCache = make(map[string]string)
 }
 
-func sanitizeUTF8(s string) string {
+func normalizeHistoryCommand(s string) string {
+	// Preserve spaces on the last command line, including escaped trailing spaces.
+	end := len(strings.TrimRight(s, " \t\r\n"))
+	if i := strings.IndexAny(s[end:], "\r\n"); i >= 0 {
+		s = s[:end+i]
+	}
+
 	if utf8.ValidString(s) {
 		return s
 	}
@@ -105,7 +111,7 @@ func loadAtuinCmds() ([]string, error) {
 		if err := rows.Scan(&cmd); err != nil {
 			continue
 		}
-		cmd = sanitizeUTF8(cmd)
+		cmd = normalizeHistoryCommand(cmd)
 		if cmd != "" && !seen[cmd] {
 			seen[cmd] = true
 			cmds = append(cmds, cmd)
@@ -250,7 +256,7 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 					}
 
 					if strings.TrimSpace(cmd) != "" {
-						cmd = sanitizeUTF8(cmd)
+						cmd = normalizeHistoryCommand(cmd)
 						allCmds = append(allCmds, cmd)
 					}
 				}

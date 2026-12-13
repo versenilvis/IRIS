@@ -84,9 +84,9 @@ func TestHistoryPasteNavigation(t *testing.T) {
 	const prompt = "project main\n> "
 	t.Setenv("IRIS_TUI_PROMPT", prompt)
 	term := startWithHistory(t, "echo ")
-	long := "echo " + strings.Repeat("q", cols+20)
+	long := ": " + strings.Repeat("q", cols+20)
 	paste := "echo first\n  echo second\n" + long
-	for _, key := range []tuitest.Key{tuitest.Key("\x1b[200~" + paste + "\x1b[201~"), "\r"} {
+	for _, key := range []tuitest.Key{tuitest.Key("\x1b[200~" + paste + "\n\x1b[201~"), "\r"} {
 		if err := term.SendKeys(key); err != nil {
 			t.Fatal(err)
 		}

@@ -30,7 +30,7 @@ func TestRecordSessionCommand_MergeAndDeduplicate(t *testing.T) {
 
 	RecordSessionCommand("git status")
 	RecordSessionCommand("npm run dev")
-	RecordSessionCommand("npm run dev") // duplicate subsequent command should be ignored
+	RecordSessionCommand("npm run dev\r\n \t\n")
 	RecordSessionCommand("git push origin fix/scoring")
 
 	results, err := SearchHistory("", nil)
