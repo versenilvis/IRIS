@@ -111,7 +111,7 @@ SELECT cmd,ts FROM incoming AS i WHERE NOT EXISTS (SELECT 1 FROM history_latest 
 		args = args[:0]
 	}
 	if off != nil {
-		_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO shell_offsets(path,shell,file_id,size,modified,tail) VALUES (?,?,?,?,?,?)`, path, shell, off.FileID, off.Size, off.Modified, off.Tail)
+		_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO shell_offsets(path,shell,file_id,size,modified,tail) VALUES (?,?,?,?,?,?)`, path, shell, off.FileID, off.Size, off.Modified, off.Digest)
 		if err != nil {
 			return err
 		}
@@ -170,12 +170,12 @@ WHERE e.id > ? ORDER BY e.id LIMIT 101`, after)
 type ShellOffset struct {
 	FileID         string
 	Size, Modified int64
-	Tail           []byte
+	Digest         []byte
 }
 
 func (f *FrecencyStore) ShellOffset(ctx context.Context, path, shell string) ShellOffset {
 	var off ShellOffset
-	err := f.db.QueryRowContext(ctx, `SELECT file_id,size,modified,tail FROM shell_offsets WHERE path=? AND shell=?`, path, shell).Scan(&off.FileID, &off.Size, &off.Modified, &off.Tail)
+	err := f.db.QueryRowContext(ctx, `SELECT file_id,size,modified,tail FROM shell_offsets WHERE path=? AND shell=?`, path, shell).Scan(&off.FileID, &off.Size, &off.Modified, &off.Digest)
 	if err != nil {
 		return ShellOffset{}
 	}

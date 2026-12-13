@@ -21,15 +21,6 @@ type shellCursor struct {
 	scoring.ShellOffset
 }
 
-func shellTail(f *os.File, size int64) ([32]byte, bool, error) {
-	var buf [4096]byte
-	n := min(size, int64(len(buf)))
-	if _, err := f.ReadAt(buf[:n], size-n); err != nil {
-		return [32]byte{}, false, err
-	}
-	return sha256.Sum256(buf[:n]), n > 0 && buf[n-1] == '\n' && (n < 2 || buf[n-2] != '\\'), nil
-}
-
 func shellDelta(path, name string, prev shellCursor) ([]scoring.HistoryEntry, shellCursor, error) {
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
@@ -47,28 +38,44 @@ func shellDelta(path, name string, prev shellCursor) ([]scoring.HistoryEntry, sh
 	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
 		fileID = fmt.Sprintf("%d:%d", stat.Dev, stat.Ino)
 	}
-	tail, _, err := shellTail(f, info.Size())
-	if err != nil {
-		return nil, prev, err
-	}
-	next := shellCursor{info, scoring.ShellOffset{FileID: fileID, Size: info.Size(), Modified: info.ModTime().UnixNano(), Tail: tail[:]}}
+	next := shellCursor{info, scoring.ShellOffset{FileID: fileID, Size: info.Size(), Modified: info.ModTime().UnixNano()}}
 	var offset int64
-	// A shell can truncate and rewrite the same inode between two checks.
-	if fileID != "" && prev.FileID == fileID {
-		if info.Size() == prev.Size && next.Modified == prev.Modified && bytes.Equal(tail[:], prev.Tail) {
+	digest := sha256.New()
+	if fileID != "" && fileID == prev.FileID && len(prev.Digest) == sha256.Size+1 && prev.Size >= 0 {
+		if next.Size == prev.Size && next.Modified == prev.Modified {
+			next.Digest = prev.Digest
 			return nil, next, nil
 		}
-		if info.Size() > prev.Size {
-			old, complete, e := shellTail(f, prev.Size)
-			if e == nil && complete && bytes.Equal(old[:], prev.Tail) {
+		// Matching tails can hide edits earlier in a rewritten file.
+		if next.Size > prev.Size && prev.Digest[0] == 1 {
+			if _, err = io.CopyN(digest, f, prev.Size); err != nil {
+				return nil, prev, err
+			}
+			if bytes.Equal(digest.Sum(nil), prev.Digest[1:]) {
 				offset = prev.Size
+			} else {
+				digest.Reset()
 			}
 		}
 	}
-	scanner := bufio.NewScanner(io.NewSectionReader(f, offset, info.Size()-offset))
+	reader := io.NewSectionReader(f, offset, next.Size-offset)
+	scanner := bufio.NewScanner(io.TeeReader(reader, digest))
 	scanner.Buffer(nil, 4*1024*1024)
 	entries := readShellHistory(scanner, name)
-	return entries, next, scanner.Err()
+	if err = scanner.Err(); err != nil {
+		return nil, prev, err
+	}
+	var end [2]byte
+	n := min(next.Size, int64(len(end)))
+	if _, err = f.ReadAt(end[:n], next.Size-n); err != nil {
+		return nil, prev, err
+	}
+	var complete byte
+	if n > 0 && end[n-1] == '\n' && (n < 2 || end[n-2] != '\\') {
+		complete = 1
+	}
+	next.Digest = digest.Sum([]byte{complete})
+	return entries, next, nil
 }
 
 func syncHistory(ctx context.Context) error {

@@ -394,6 +394,7 @@ func BenchmarkHistory(b *testing.B) {
 func TestShellDelta(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "history")
 	var cursor shellCursor
+	padding := strings.Repeat("x", 5000)
 	for _, tc := range []struct {
 		content string
 		want    []string
@@ -402,6 +403,8 @@ func TestShellDelta(t *testing.T) {
 		{"one\ntwo\\\nthree\n", []string{"two\nthree"}},
 		{"rewritten\nwith more text\n", []string{"rewritten", "with more text"}},
 		{"short\n", []string{"short"}},
+		{"first\n" + padding + "\n", []string{"first", padding}},
+		{"other\n" + padding + "\nlast\n", []string{"other", padding, "last"}},
 	} {
 		if err := os.WriteFile(path, []byte(tc.content), 0600); err != nil {
 			t.Fatal(err)
