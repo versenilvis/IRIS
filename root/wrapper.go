@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -930,6 +931,9 @@ func runWrapper() {
 		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		scanner.Split(nullTokenSplit)
 
+		session := rand.Text()
+		var pending *integration.PendingCommand
+		var startCWD string
 		for scanner.Scan() {
 			query := scanner.Text()
 
@@ -983,7 +987,8 @@ func runWrapper() {
 				cursorOffset = 0
 				bufferMu.Unlock()
 				if cmd != "" {
-					integration.RecordSessionCommand(cmd)
+					startCWD = spec.GetCWD()
+					pending = integration.StartCommand(cmd, &scoring.Execution{Session: session, Pane: session, CWD: startCWD, Project: workspace.DetectProjectIDCached(startCWD)})
 				}
 				writeStdout([]byte(overlay.ClearAndDisable()))
 				SetCurrentAISuggestion(nil)
@@ -991,7 +996,7 @@ func runWrapper() {
 			}
 
 			if query == "IRIS_CMD_STOP" || strings.HasPrefix(query, "IRIS_CMD_STOP:") {
-				exitCode := 0
+				exitCode := -1
 				if after, ok := strings.CutPrefix(query, "IRIS_CMD_STOP:"); ok {
 					if code, err := strconv.Atoi(after); err == nil {
 						exitCode = code
@@ -1012,11 +1017,12 @@ func runWrapper() {
 						spec.ApplySessionEnvFromCommand(cmdToRecord)
 					}
 					spec.RecordUsedVarsFromCommand(cmdToRecord)
-					cwd := spec.GetCWD()
-					prevCmd := getPrevCommand()
+					pending.Finish(exitCode)
+					pending = nil
+					cwd := startCWD
 					prevSkeleton, prevCwd := getPrevRecordedInfo()
 					currSkeleton := scoring.ExtractSkeleton(cmdToRecord)
-					go func(c, d string, code int, pCmd, pSkel, pCwd, cSkel string) {
+					go func(c, d string, code int, pSkel, pCwd, cSkel string) {
 						defer func() {
 							if r := recover(); r != nil {
 								WriteCrashLog(r)
@@ -1029,13 +1035,8 @@ func runWrapper() {
 							if pSkel != "" && cSkel != "" {
 								_ = store.RecordTransition(ctxRecord, pSkel, cSkel, d, code)
 							}
-							if pCmd != "" && c != "" {
-								if !scoring.IsNavCommand(c) || !strings.EqualFold(c, pCmd) {
-									_ = store.RecordSequence(ctxRecord, pCmd, c, d, code)
-								}
-							}
 						}
-					}(cmdToRecord, cwd, exitCode, prevCmd, prevSkeleton, prevCwd, currSkeleton)
+					}(cmdToRecord, cwd, exitCode, prevSkeleton, prevCwd, currSkeleton)
 					setPrevRecordedInfo(cmdToRecord, cwd, exitCode)
 				}
 				// hook: after user executes a command, print the update notice exactly once per session

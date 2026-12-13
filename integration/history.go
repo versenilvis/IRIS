@@ -59,16 +59,48 @@ func SetHistoryStore(store *scoring.FrecencyStore) {
 }
 
 func RecordSessionCommand(cmd string) {
-	if strings.TrimSpace(cmd) == "" {
+	StartCommand(cmd, nil)
+}
+
+type PendingCommand struct {
+	store *scoring.FrecencyStore
+	start time.Time
+	ready chan struct{}
+	id    int64
+}
+
+func (p *PendingCommand) Finish(code int) {
+	if p == nil {
 		return
+	}
+	elapsed := time.Since(p.start)
+	go func() {
+		<-p.ready
+		if p.id == 0 {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := p.store.FinishExecution(ctx, p.id, elapsed, code); err != nil {
+			logger.Warnf("Cannot finish history event: %v", err)
+		}
+	}()
+}
+
+func StartCommand(cmd string, run *scoring.Execution) *PendingCommand {
+	if strings.TrimSpace(cmd) == "" {
+		return nil
 	}
 	cmd = normalizeHistoryCommand(cmd)
 	mu.Lock()
 	defer mu.Unlock()
 
-	entry := scoring.HistoryEntry{Cmd: cmd, RanAtNS: time.Now().UnixNano()}
+	start := time.Now()
+	entry := scoring.HistoryEntry{Cmd: cmd, RanAtNS: start.UnixNano()}
+	var pending *PendingCommand
 	if historyStore != nil {
-		persistCommand(historyStore, cmd)
+		pending = &PendingCommand{store: historyStore, start: start, ready: make(chan struct{})}
+		pending.persist(entry, run)
 	}
 	if historyStore != nil && historyCache != nil && lastAtuinMode == 0 {
 		historyCache.place(cmd, entry.RanAtNS, "session", historyPartial)
@@ -81,25 +113,32 @@ func RecordSessionCommand(cmd string) {
 
 	if len(sessionHistory) > 0 && sessionHistory[len(sessionHistory)-1].Cmd == cmd {
 		sessionHistory[len(sessionHistory)-1] = entry
-		return
+		return pending
 	}
 	sessionHistory = append(sessionHistory, entry)
+	return pending
 }
 
-func persistCommand(store *scoring.FrecencyStore, cmd string) {
+func (p *PendingCommand) persist(entry scoring.HistoryEntry, run *scoring.Execution) {
 	// SQLite can stay in its busy handler after a context deadline. Let a
 	// contended write finish without holding Enter behind another terminal.
-	done := make(chan struct{})
+
 	go func() {
-		defer close(done)
+		defer close(p.ready)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if err := store.RecordHistory(ctx, cmd); err != nil {
+		var err error
+		if run != nil {
+			p.id, err = p.store.StartExecution(ctx, entry, *run)
+		} else {
+			err = p.store.RecordHistory(ctx, entry.Cmd)
+		}
+		if err != nil {
 			logger.Warnf("Cannot persist history: %v", err)
 		}
 	}()
 	select {
-	case <-done:
+	case <-p.ready:
 	case <-time.After(10 * time.Millisecond):
 	}
 }

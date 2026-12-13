@@ -127,13 +127,6 @@ func NewFrecencyStore(dbPath string) (*FrecencyStore, error) {
 		return nil, err
 	}
 	_ = os.Chmod(dbPath, 0600)
-	// track with bgWg and use timeout so close waits without blocking indefinitely
-	store.bgWg.Go(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		store.BootstrapSequences(ctx, "", "")
-	})
-
 	return store, nil
 }
 
@@ -169,7 +162,8 @@ CREATE INDEX IF NOT EXISTS idx_history_cwd_cmd ON history_entries(cwd, cmd);
 CREATE TABLE IF NOT EXISTS history_events (
     id INTEGER PRIMARY KEY,
     cmd TEXT NOT NULL,
-    ran_at_ns INTEGER NOT NULL
+    ran_at_ns INTEGER NOT NULL,
+    session_id TEXT, pane_id TEXT, cwd TEXT, project_id TEXT, duration_ns INTEGER, exit_code INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS shell_offsets (
@@ -238,6 +232,9 @@ DELETE FROM command_sequences WHERE count <= 0;
 		}
 	}
 
+	if err := f.initExecutions(ctxTimeout); err != nil {
+		return err
+	}
 	f.bgWg.Go(func() {
 		f.backfillProjectIDs()
 	})
@@ -863,97 +860,6 @@ FROM history_entries
 WHERE count > 0 AND cmd = ?`, cmd)
 	_ = row.Scan(&scopes)
 	return scopes
-}
-
-func (f *FrecencyStore) BootstrapSequences(ctx context.Context, historyPath, defaultCwd string) {
-	if f == nil {
-		return
-	}
-	f.mu.Lock()
-	var count int
-	_ = f.db.QueryRowContext(ctx, "SELECT count(*) FROM command_sequences").Scan(&count)
-	f.mu.Unlock()
-	if count >= 20 {
-		return
-	}
-
-	if historyPath == "" {
-		home, _ := os.UserHomeDir()
-		candidates := []string{
-			filepath.Join(home, ".zsh_history"),
-			filepath.Join(home, ".bash_history"),
-			filepath.Join(home, ".local/share/fish/fish_history"),
-		}
-		for _, p := range candidates {
-			if _, err := os.Stat(p); err == nil {
-				historyPath = p
-				break
-			}
-		}
-	}
-	if historyPath == "" {
-		return
-	}
-
-	data, err := os.ReadFile(historyPath)
-	if err != nil {
-		return
-	}
-
-	rawLines := strings.Split(string(data), "\n")
-	var cmds []string
-	for _, l := range rawLines {
-		l = strings.TrimSpace(l)
-		if l == "" {
-			continue
-		}
-		if strings.HasPrefix(l, ": ") {
-			if idx := strings.Index(l, ";"); idx != -1 {
-				l = strings.TrimSpace(l[idx+1:])
-			}
-		}
-		if l != "" && len(l) < 300 {
-			cmds = append(cmds, l)
-		}
-	}
-	if len(cmds) < 2 {
-		return
-	}
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	tx, err := f.db.BeginTx(ctx, nil)
-	if err != nil {
-		return
-	}
-	stmt, err := tx.PrepareContext(ctx, `
-INSERT INTO command_sequences (prev_cmd, next_cmd, cwd, count, last_used)
-VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)
-ON CONFLICT(prev_cmd, next_cmd, cwd) DO UPDATE SET
-    count = command_sequences.count + 1,
-    last_used = CURRENT_TIMESTAMP;
-`)
-	if err != nil {
-		_ = tx.Rollback()
-		return
-	}
-	defer stmt.Close()
-
-	if defaultCwd == "" {
-		defaultCwd, _ = os.UserHomeDir()
-	}
-	defaultCwd = workspace.Normalize(defaultCwd)
-
-	start := max(0, len(cmds)-2000)
-	for i := start; i < len(cmds)-1; i++ {
-		prev := cmds[i]
-		next := cmds[i+1]
-		if prev != next && !strings.Contains(prev, "\n") && !strings.Contains(next, "\n") {
-			_, _ = stmt.ExecContext(ctx, prev, next, defaultCwd)
-		}
-	}
-	_ = tx.Commit()
 }
 
 func (f *FrecencyStore) QueryTransitionsWithFallback(ctx context.Context, prevSkeleton, cwd string) ([]TransitionEntry, bool) {
