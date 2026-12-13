@@ -122,9 +122,8 @@ func TestHistoryPasteNavigation(t *testing.T) {
 			continue
 		}
 		assertBoxIntact(t, term, 5, "after navigating")
-		lines := strings.Split("> "+step.want, "\n")
-		if col, want := findBox(term).col, len(lines[len(lines)-1]); col != want {
-			t.Fatalf("step %d: menu at column %d, want %d", i, col, want)
+		if col, want := findBox(term).col, len(long)%cols; col != want {
+			t.Fatalf("step %d: menu at column %d, want initial column %d", i, col, want)
 		}
 		input, menu, _ := strings.Cut(parts[2], "╭")
 		if strings.TrimRight(input, " \n") != step.want || strings.Count(got, "╭") != 1 ||

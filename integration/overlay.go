@@ -211,6 +211,11 @@ type Overlay struct {
 	// really is when nothing has moved it left.
 	CursorAtEnd  bool
 	cursorOffset int
+	// anchorCol pins the box's column for as long as the user is walking the
+	// list. Selecting an entry rewrites the line, so following the cursor makes
+	// the box jump left and right under the entry being read.
+	anchorCol int
+	hasAnchor bool
 	// ScreenLine is what iris believes the shell is currently displaying. It
 	// trails TypedQuery while a rewrite is held back during navigation, and the
 	// box is placed against this, not against the entry being highlighted.
@@ -366,6 +371,7 @@ func (o *Overlay) SetQueryAndItems(query string, items []spec.Suggestion) {
 	o.Visible = len(o.Items) > 0
 	o.Cursor = 0
 	o.StartIdx = 0
+	o.hasAnchor = false
 }
 
 func (o *Overlay) InjectAISuggestion(sugg spec.Suggestion) bool {
@@ -456,6 +462,7 @@ func (o *Overlay) SetHistoryList(items []spec.Suggestion, startAtBottom bool, ty
 	o.TypedQuery = typedQuery
 	o.ScreenLine = typedQuery
 	o.UserNavigated = true
+	o.hasAnchor = false
 	o.Items = items
 	o.Visible = len(o.Items) > 0
 	if startAtBottom && len(o.Items) > 0 {
@@ -736,7 +743,22 @@ func (o *Overlay) draw() string {
 	if width > 0 {
 		cursorCol = cursorTotalCol % width
 	}
-	targetCol := max(0, min(cursorCol, width-boxWidth))
+	targetCol := cursorCol
+	if targetCol+boxWidth > width {
+		targetCol = width - boxWidth
+	}
+	if targetCol < 0 {
+		targetCol = 0
+	}
+	// Hold the column still while the user walks the list. Each step rewrites
+	// the shell's line to the selected entry, so the cursor -- and with it the
+	// box -- would otherwise jump to a new column on every keypress.
+	if o.UserNavigated && o.hasAnchor {
+		targetCol = o.anchorCol
+	} else {
+		o.anchorCol = targetCol
+		o.hasAnchor = true
+	}
 	logger.Debugf("Overlay draw: pLen=%d, totalCol=%d, cursorCol=%d, targetCol=%d, width=%d", o.PromptLen, totalCol, cursorCol, targetCol, width)
 
 	// The box is placed relative to the cursor, so a change in how many rows the
@@ -1034,6 +1056,7 @@ func (o *Overlay) HideMenu(query string) string {
 	clearLinesBelow(&s, o.rowsBelowCursor(), clearRows())
 	// the box is gone, so nothing is hanging below a wrapped input any more
 	lastDrawnInputRows.Store(0)
+	o.hasAnchor = false
 	s.WriteString(ansi.SetModeAutoWrap)
 	return s.String()
 }
@@ -1065,6 +1088,7 @@ func (o *Overlay) ClearAndDisable() string {
 	o.ScreenLine = ""
 	// the box is gone, so nothing is hanging below a wrapped input any more
 	lastDrawnInputRows.Store(0)
+	o.hasAnchor = false
 	s.WriteString(ansi.SetModeAutoWrap)
 	return s.String()
 }
