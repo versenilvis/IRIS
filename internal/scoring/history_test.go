@@ -114,3 +114,21 @@ INSERT INTO history_events(cmd, ran_at_ns) VALUES ('a', 10), ('b', 10), ('a', 5)
 		t.Fatalf("backfill got %v, want %v, err %v", got, want, err)
 	}
 }
+
+func TestHistoryChangesBoundRepeatedCommands(t *testing.T) {
+	store, err := NewFrecencyStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := t.Context()
+	_, err = store.db.ExecContext(ctx, `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<500)
+	INSERT INTO history_events(cmd,ran_at_ns) SELECT 'same',i FROM n`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, cursor, err := store.HistoryChanges(ctx, 0)
+	if err != nil || len(events) != 101 || cursor != 101 {
+		t.Fatalf("expected bounded batch, got %d events at %d (%v)", len(events), cursor, err)
+	}
+}

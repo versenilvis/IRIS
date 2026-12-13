@@ -147,9 +147,9 @@ func (f *FrecencyStore) HistoryCursor(ctx context.Context) (int64, error) {
 }
 
 func (f *FrecencyStore) HistoryChanges(ctx context.Context, after int64) ([]HistoryEntry, int64, error) {
-	// Only the last execution of each changed command can affect the menu.
+	// Bound raw events before deduplication so a long run of the same command cannot starve the cursor.
 	rows, err := f.db.QueryContext(ctx, `SELECT e.id, e.cmd, h.ran_at_ns
-FROM history_events e JOIN history_latest h ON e.cmd=h.cmd AND e.id=h.event_id
+FROM history_events e JOIN history_latest h ON e.cmd=h.cmd
 WHERE e.id > ? ORDER BY e.id LIMIT 101`, after)
 	if err != nil {
 		return nil, after, err
