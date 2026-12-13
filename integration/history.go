@@ -185,6 +185,38 @@ func zshHistoryEntry(scanner *bufio.Scanner, line string) string {
 	return entry.String()
 }
 
+// Some shells store only command text. Fill missing times once per cache rebuild
+// without adding commands from other directories or changing the shell's order.
+func fillHistoryTimes(results map[string]HistResult) {
+	path, err := config.HistoryDBPath()
+	if err != nil {
+		return
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	rows, err := db.QueryContext(ctx, "SELECT cmd, MAX(unixepoch(last_used)) FROM history_entries GROUP BY cmd")
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cmd string
+		var lastUsed int64
+		if err := rows.Scan(&cmd, &lastUsed); err != nil {
+			continue
+		}
+		if item, ok := results[cmd]; ok && item.LastUsedUnix == 0 {
+			item.LastUsedUnix = lastUsed
+			results[cmd] = item
+		}
+	}
+}
+
 func SearchHistory(query string, aliases map[string]string) ([]HistResult, error) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -295,6 +327,12 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 			addEntries(atuinCmds, "atuin")
 		}
 		addEntries(allCmds, "history")
+		for _, result := range historyResults {
+			if result.LastUsedUnix == 0 {
+				fillHistoryTimes(historyResults)
+				break
+			}
+		}
 
 		searcherCache = fuzzy.NewPlainSearcher(historyCache)
 	}

@@ -2,6 +2,8 @@ package integration
 
 import (
 	"bufio"
+	"database/sql"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -182,5 +184,37 @@ func TestShellHistoryTimestampsAndMultilineCommands(t *testing.T) {
 		if !slices.Equal(got, expected) {
 			t.Errorf("%s: got %v, want %v", tc.shell, got, expected)
 		}
+	}
+}
+
+func TestHistoryWithoutShellTimestamps(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dir)
+	t.Setenv("HISTFILE", filepath.Join(dir, "history"))
+	if err := os.WriteFile(os.Getenv("HISTFILE"), []byte("just up\njust down\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "iris"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "iris", "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.ExecContext(t.Context(), `CREATE TABLE history_entries (cmd TEXT, cwd TEXT, last_used TIMESTAMP);
+		INSERT INTO history_entries VALUES
+		('just up','/a','2025-01-02 00:00:00'),
+		('just up','/b','2025-01-01 00:00:00'),
+		('just other','/b','2025-01-03 00:00:00');`); err != nil {
+		t.Fatal(err)
+	}
+	results, err := SearchHistory("just", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 2 || results[0].Cmd != "just down" || results[0].LastUsedUnix != 0 ||
+		results[1].Cmd != "just up" || results[1].LastUsedUnix != 1735776000 {
+		t.Fatalf("unexpected history results: %+v", results)
 	}
 }
