@@ -2,6 +2,7 @@ package scoring
 
 import (
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -62,5 +63,25 @@ INSERT INTO history_entries(cmd,cwd,last_used) VALUES
 	var count int
 	if err := store.db.QueryRowContext(ctx, "SELECT count(*) FROM history_events").Scan(&count); err != nil || count != 7 {
 		t.Fatalf("expected four unique seeds and three executions, got %d: %v", count, err)
+	}
+}
+
+func TestImportHistoryAcrossBatches(t *testing.T) {
+	store, err := NewFrecencyStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	entries := []HistoryEntry{{Cmd: "0", RanAtNS: 1}}
+	for i := range 513 {
+		entries = append(entries, HistoryEntry{Cmd: strconv.Itoa(i + 1)})
+	}
+	entries = append(entries, HistoryEntry{Cmd: "0"})
+	if err = store.ImportHistory(t.Context(), entries); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.History(t.Context())
+	if err != nil || len(got) != 514 || got[0] != (HistoryEntry{Cmd: "0"}) || got[1].Cmd != "513" {
+		t.Fatalf("unexpected batch result: %d entries, first two %v, err %v", len(got), got[:min(2, len(got))], err)
 	}
 }

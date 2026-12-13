@@ -2,6 +2,7 @@ package scoring
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -24,24 +25,30 @@ func (f *FrecencyStore) ImportHistory(ctx context.Context, entries []HistoryEntr
 		return err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO history_events(cmd, ran_at_ns)
-SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM history_events WHERE cmd = ?)`)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
 	// Keep the last occurrence in the shell file without refreshing previously imported commands.
 	last := make(map[string]int, len(entries))
 	for i, e := range entries {
 		last[e.Cmd] = i
 	}
+	// Batch the initial import while keeping the existence check inside the transaction.
+	const batchSize = 256
+	args := make([]any, 0, 2*batchSize)
 	for i, e := range entries {
 		if last[e.Cmd] != i {
 			continue
 		}
-		if _, err = stmt.ExecContext(ctx, e.Cmd, e.RanAtNS, e.Cmd); err != nil {
+		args = append(args, e.Cmd, e.RanAtNS)
+		if len(args) < cap(args) && i+1 < len(entries) {
+			continue
+		}
+		values := strings.Repeat("(?,?),", len(args)/2)
+		query := `WITH incoming(cmd, ts) AS (VALUES ` + strings.TrimSuffix(values, ",") + `)
+INSERT INTO history_events(cmd, ran_at_ns)
+SELECT cmd,ts FROM incoming AS i WHERE NOT EXISTS (SELECT 1 FROM history_events h WHERE h.cmd=i.cmd)`
+		if _, err = tx.ExecContext(ctx, query, args...); err != nil {
 			return err
 		}
+		args = args[:0]
 	}
 	return tx.Commit()
 }
