@@ -22,7 +22,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+const menuLimit = 100
+
 var (
+	historyPartial   bool
+	warming          chan struct{}
 	historyStore     *scoring.FrecencyStore
 	historyCursor    int64
 	historyTimes     []int64
@@ -49,8 +53,11 @@ func SetHistoryStore(store *scoring.FrecencyStore) {
 	mu.Lock()
 	defer mu.Unlock()
 	historyStore = store
+	warming = nil
+	idMapCache = nil
 	historyCache = nil
 	sourceMapCache = nil
+	historyPartial = false
 	historyCursor = 0
 	shellPosition = shellCursor{}
 	historyTimes = nil
@@ -249,63 +256,115 @@ func shellHistory(path, name string) ([]scoring.HistoryEntry, error) {
 	return entries, scanner.Err()
 }
 
-func loadHistory(ctx context.Context, path, name string) ([]scoring.HistoryEntry, error) {
+func loadHistory(ctx context.Context, path, name string, recent bool) ([]scoring.HistoryEntry, error) {
+	historyPartial = false
 	if historyStore == nil {
 		entries, err := shellHistory(path, name)
 		slices.Reverse(entries)
 		return entries, err
 	}
-
+	var fallback []scoring.HistoryEntry
+	if importPending {
+		entries, err := importShell(ctx, path, name)
+		if err != nil {
+			logger.Warnf("Cannot import shell history: %v", err)
+			slices.Reverse(entries)
+			fallback = entries
+		}
+	}
+	limit := -1
+	if recent && len(fallback) == 0 && len(sessionHistory) == 0 {
+		limit = menuLimit
+	}
+	// Read the cursor first so a concurrent insert can never be skipped.
 	var err error
 	historyCursor, err = historyStore.HistoryCursor(ctx)
-	if err != nil {
-		return nil, err
-	}
-	stored, err := historyStore.History(ctx)
-	if err != nil {
-		logger.Warnf("Cannot load IRIS history: %v", err)
-		entries, readErr := shellHistory(path, name)
-		slices.Reverse(entries)
-		return entries, readErr
-	}
-	if importPending {
-		known := make(map[string]bool, len(stored))
-		for _, item := range stored {
-			known[item.Cmd] = true
-		}
-		entries, importErr := importShell(ctx, path, name, func(cmd string) bool { return known[cmd] })
-		if importErr != nil {
-			logger.Warnf("Cannot import shell history: %v", importErr)
-			slices.Reverse(entries)
-			return append(stored, entries...), nil
-		}
-		if len(entries) > 0 {
-			historyCursor, err = historyStore.HistoryCursor(ctx)
-			if err != nil {
-				return nil, err
-			}
-			return historyStore.History(ctx)
+	if err == nil {
+		var stored []scoring.HistoryEntry
+		stored, err = historyStore.RecentHistory(ctx, limit)
+		if err == nil {
+			historyPartial = len(stored) == limit
+			return append(stored, fallback...), nil
 		}
 	}
-	return stored, nil
+	logger.Warnf("Cannot load IRIS history: %v", err)
+	entries, readErr := shellHistory(path, name)
+	slices.Reverse(entries)
+	return entries, readErr
 }
 
-func importShell(ctx context.Context, path, name string, known func(string) bool) ([]scoring.HistoryEntry, error) {
+func importShell(ctx context.Context, path, name string) ([]scoring.HistoryEntry, error) {
+	if shellPosition.info == nil {
+		shellPosition.ShellOffset = historyStore.ShellOffset(ctx, path, name)
+	}
 	entries, next, err := shellDelta(path, name, shellPosition)
 	if err != nil {
 		return nil, err
 	}
-	entries = slices.DeleteFunc(entries, func(e scoring.HistoryEntry) bool { return known(e.Cmd) })
-	err = historyStore.ImportHistory(ctx, entries)
-	if err == nil {
-		shellPosition = next
+	if historyCache != nil {
+		entries = slices.DeleteFunc(entries, func(e scoring.HistoryEntry) bool { return sourceMapCache[e.Cmd] != "" })
 	}
-	importPending = err != nil
-	return entries, err
+	if err = historyStore.ImportHistory(ctx, entries); err != nil {
+		return entries, err
+	}
+	// Avoid a second SQLite commit on every local command.
+	changed := next.Size != shellPosition.Size || next.Modified != shellPosition.Modified || next.FileID != shellPosition.FileID
+	if next.info != nil && changed && (len(entries) > 0 || shellPosition.info == nil) {
+		if saveErr := historyStore.SaveShellOffset(ctx, path, name, next.ShellOffset); saveErr != nil {
+			logger.Warnf("Cannot save history offset: %v", saveErr)
+		}
+	}
+	shellPosition = next
+	importPending = false
+	return nil, nil
+}
+
+func WarmHistorySearch() {
+	mu.Lock()
+	if !historyPartial || historyStore == nil || warming != nil || len(sessionHistory) != 0 {
+		mu.Unlock()
+		return
+	}
+	store, cursor := historyStore, historyCursor
+	done := make(chan struct{})
+	warming = done
+	mu.Unlock()
+
+	// Build the full index without blocking navigation through recent commands.
+	entries, err := store.History(context.Background())
+	cmds := make([]string, len(entries))
+	times := make([]int64, len(entries))
+	ids := make(map[string]int, len(entries))
+	sources := make(map[string]string, len(entries))
+	for i, e := range entries {
+		cmds[i], times[i] = e.Cmd, e.RanAtNS
+		ids[e.Cmd], sources[e.Cmd] = len(entries)-i, "history"
+	}
+	searcher := fuzzy.NewPlainSearcher(cmds)
+	mu.Lock()
+	defer mu.Unlock()
+	defer close(done)
+	if warming != done {
+		return
+	}
+	warming = nil
+	if err != nil || !historyPartial || historyCursor != cursor || len(sessionHistory) != 0 {
+		return
+	}
+	historyCache, historyTimes = cmds, times
+	idMapCache, sourceMapCache = ids, sources
+	searcherCache = searcher
+	historyPartial = false
 }
 
 func SearchHistory(query string, aliases map[string]string) ([]HistResult, error) {
 	mu.Lock()
+	if query != "" && warming != nil {
+		done := warming
+		mu.Unlock()
+		<-done
+		mu.Lock()
+	}
 	defer mu.Unlock()
 
 	home, homeErr := os.UserHomeDir()
@@ -380,9 +439,12 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 			historyCache = nil
 		}
 	}
+	if historyPartial && query != "" {
+		historyCache = nil
+	}
 	if historyStore != nil && !atuinOnly && historyCache != nil {
 		if atuinMode == 0 && importPending {
-			_, err := importShell(ctx, histFile, shellName, func(cmd string) bool { return sourceMapCache[cmd] != "" })
+			_, err := importShell(ctx, histFile, shellName)
 			if err != nil {
 				historyCache = nil
 			}
@@ -402,7 +464,7 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 		var entries []scoring.HistoryEntry
 		var err error
 		if !atuinOnly {
-			entries, err = loadHistory(ctx, histFile, shellName)
+			entries, err = loadHistory(ctx, histFile, shellName, query == "" && atuinMode == 0)
 			if err != nil {
 				return nil, err
 			}
@@ -458,7 +520,7 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 
 	if query == "" {
 		var results []HistResult
-		limit := min(len(historyCache), 100)
+		limit := min(len(historyCache), menuLimit)
 
 		for i := range limit {
 			cmd := historyCache[i]

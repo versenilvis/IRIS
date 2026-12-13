@@ -342,10 +342,33 @@ func BenchmarkHistory(b *testing.B) {
 			search(b, "")
 		}
 	})
+	b.Run("PrepareSearch", func(b *testing.B) {
+		for b.Loop() {
+			SetHistoryStore(store)
+			search(b, "")
+			WarmHistorySearch()
+		}
+	})
 	b.Run("Typing", func(b *testing.B) {
 		search(b, "git ch")
 		for b.Loop() {
 			search(b, "git ch")
+		}
+	})
+	b.Run("OtherTerminal", func(b *testing.B) {
+		other, openErr := scoring.NewFrecencyStore(filepath.Join(dir, "history.db"))
+		if openErr != nil {
+			b.Fatal(openErr)
+		}
+		defer other.Close()
+		search(b, "git ch")
+		i := 0
+		for b.Loop() {
+			if writeErr := other.RecordHistory(b.Context(), fmt.Sprintf("echo remote-%d", i)); writeErr != nil {
+				b.Fatal(writeErr)
+			}
+			search(b, "")
+			i++
 		}
 	})
 	b.Run("RecordAndOpen", func(b *testing.B) {
@@ -385,5 +408,44 @@ func TestShellDelta(t *testing.T) {
 			t.Fatalf("got %q want %q", got, tc.want)
 		}
 		cursor = next
+	}
+}
+
+func TestLazyHistorySearch(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "shell")
+	t.Setenv("HISTFILE", path)
+	var data strings.Builder
+	for i := range 150 {
+		fmt.Fprintf(&data, "echo item-%03d\n", i)
+	}
+	if err := os.WriteFile(path, []byte(data.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := scoring.NewFrecencyStore(filepath.Join(dir, "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	defer SetHistoryStore(nil)
+	old := sessionHistory
+	sessionHistory = nil
+	defer func() { sessionHistory = old }()
+	for _, warm := range []bool{false, true} {
+		SetHistoryStore(store)
+		menu, e := SearchHistory("", nil)
+		if e != nil || len(menu) != 100 || menu[0].Cmd != "echo item-149" || len(historyCache) != 100 || searcherCache != nil {
+			t.Fatalf("unexpected recent history: %d entries, %v", len(menu), e)
+		}
+		if warm {
+			WarmHistorySearch()
+			if historyPartial || searcherCache == nil {
+				t.Fatal("history index was not prepared")
+			}
+		}
+		got, e := SearchHistory("item-000", nil)
+		if e != nil || len(got) == 0 || got[0].Cmd != "echo item-000" {
+			t.Fatalf("missing older command: %v %v", got, e)
+		}
 	}
 }

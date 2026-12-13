@@ -2,12 +2,15 @@ package integration
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"io"
 	"os"
 	"slices"
 	"sort"
+	"syscall"
 	"time"
 
 	"github.com/versenilvis/iris/internal/scoring"
@@ -15,7 +18,7 @@ import (
 
 type shellCursor struct {
 	info os.FileInfo
-	tail [32]byte
+	scoring.ShellOffset
 }
 
 func shellTail(f *os.File, size int64) ([32]byte, bool, error) {
@@ -40,22 +43,32 @@ func shellDelta(path, name string, prev shellCursor) ([]scoring.HistoryEntry, sh
 	if err != nil {
 		return nil, prev, err
 	}
-	var offset int64
-	// A shell can truncate and rewrite the same inode between two checks.
-	if prev.info != nil && os.SameFile(prev.info, info) && info.Size() > prev.info.Size() {
-		tail, complete, e := shellTail(f, prev.info.Size())
-		if e == nil && complete && tail == prev.tail {
-			offset = prev.info.Size()
-		}
+	var fileID string
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		fileID = fmt.Sprintf("%d:%d", stat.Dev, stat.Ino)
 	}
 	tail, _, err := shellTail(f, info.Size())
 	if err != nil {
 		return nil, prev, err
 	}
+	next := shellCursor{info, scoring.ShellOffset{FileID: fileID, Size: info.Size(), Modified: info.ModTime().UnixNano(), Tail: tail[:]}}
+	var offset int64
+	// A shell can truncate and rewrite the same inode between two checks.
+	if fileID != "" && prev.FileID == fileID {
+		if info.Size() == prev.Size && next.Modified == prev.Modified && bytes.Equal(tail[:], prev.Tail) {
+			return nil, next, nil
+		}
+		if info.Size() > prev.Size {
+			old, complete, e := shellTail(f, prev.Size)
+			if e == nil && complete && bytes.Equal(old[:], prev.Tail) {
+				offset = prev.Size
+			}
+		}
+	}
 	scanner := bufio.NewScanner(io.NewSectionReader(f, offset, info.Size()-offset))
 	scanner.Buffer(nil, 4*1024*1024)
 	entries := readShellHistory(scanner, name)
-	return entries, shellCursor{info, tail}, scanner.Err()
+	return entries, next, scanner.Err()
 }
 
 func syncHistory(ctx context.Context) error {
@@ -96,15 +109,28 @@ func placeHistory(cmd string, ts int64, source string) {
 	historyCache = slices.Insert(historyCache, at, cmd)
 	historyTimes = slices.Insert(historyTimes, at, ts)
 	sourceMapCache[cmd] = source
-	if at == 0 {
-		next := 1
-		if len(historyCache) > 1 {
-			next = idMapCache[historyCache[1]] + 1
+	if historyPartial && len(historyCache) > menuLimit {
+		last := historyCache[menuLimit]
+		delete(sourceMapCache, last)
+		delete(idMapCache, last)
+		historyCache = historyCache[:menuLimit]
+		historyTimes = historyTimes[:menuLimit]
+		if last == cmd {
+			return
 		}
-		idMapCache[cmd] = next
-	} else {
-		for i, c := range historyCache {
-			idMapCache[c] = len(historyCache) - i
+	}
+	// Preserve descending ranks. Stop as soon as an existing gap absorbs the insertion.
+	rank := 1
+	if at+1 < len(historyCache) {
+		rank = idMapCache[historyCache[at+1]] + 1
+	}
+	idMapCache[cmd] = rank
+	for i := at - 1; i >= 0; i-- {
+		prev := historyCache[i]
+		if idMapCache[prev] > rank {
+			break
 		}
+		rank++
+		idMapCache[prev] = rank
 	}
 }

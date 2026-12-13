@@ -106,6 +106,16 @@ CREATE TABLE IF NOT EXISTS history_events (
     ran_at_ns INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS shell_offsets (
+    path TEXT NOT NULL,
+    shell TEXT NOT NULL,
+    file_id TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    modified INTEGER NOT NULL,
+    tail BLOB NOT NULL,
+    PRIMARY KEY(path, shell)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS command_transitions (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     prev_skeleton TEXT NOT NULL,

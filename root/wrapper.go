@@ -254,6 +254,9 @@ func runWrapper() {
 				cmds[i] = h.Cmd
 			}
 			spec.SeedHistoryVarCounts(cmds)
+			if loadMode() == "history" {
+				integration.WarmHistorySearch()
+			}
 		}
 	}()
 
