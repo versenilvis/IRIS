@@ -105,11 +105,47 @@ func (f *FrecencyStore) predictionEvents(ctx context.Context, scope Execution, a
 	return events, rows.Err()
 }
 
-func (f *FrecencyStore) PredictionSteps(ctx context.Context, scope Execution) []Candidate {
-	events, err := f.predictionEvents(ctx, scope, 0)
-	if err != nil {
-		return nil
+// One worker owns this window of events. Re-read unfinished rows because STOP
+// updates the original event without allocating a new ID.
+type PredictionHistory struct {
+	scope  Execution
+	events []commandEvent
+	cursor int64
+}
+
+func (h *PredictionHistory) Refresh(ctx context.Context, f *FrecencyStore, scope Execution) ([]Candidate, error) {
+	if h.scope != scope {
+		*h = PredictionHistory{scope: scope}
 	}
-	slices.SortFunc(events, func(a, b commandEvent) int { return cmp.Compare(a.start, b.start) })
-	return learn(events, scope)
+	fresh, err := f.predictionEvents(ctx, scope, h.cursor)
+	if err != nil {
+		return nil, err
+	}
+	// A delayed INSERT can change the predecessor of a previously cached event.
+	if len(fresh) > 0 && len(h.events) > 0 && h.cursor > 0 {
+		newest := h.events[len(h.events)-1]
+		for _, e := range fresh {
+			if e.id > newest.id && e.start < newest.start {
+				*h = PredictionHistory{}
+				return h.Refresh(ctx, f, scope)
+			}
+		}
+	}
+	if len(fresh) > 0 {
+		h.events = slices.DeleteFunc(h.events, func(e commandEvent) bool { return e.id > h.cursor })
+		h.events = append(h.events, fresh...)
+		slices.SortFunc(h.events, func(a, b commandEvent) int { return cmp.Compare(a.id, b.id) })
+		if len(h.events) > eventLimit {
+			h.events = slices.Clone(h.events[len(h.events)-eventLimit:])
+		}
+		h.cursor = h.events[len(h.events)-1].id
+		for _, e := range h.events {
+			if e.end == 0 {
+				h.cursor = e.id - 1
+				break
+			}
+		}
+		slices.SortFunc(h.events, func(a, b commandEvent) int { return cmp.Compare(a.start, b.start) })
+	}
+	return learn(h.events, scope), nil
 }

@@ -108,131 +108,6 @@ func logPredictionDebug(msg string) {
 	_, _ = fmt.Fprintf(f, "%s %s\n", tStr, msg)
 }
 
-func (session predictionSession) findPredictedCommand(query string) string {
-	if !config.Get().Core.Prediction {
-		return ""
-	}
-	store, err := scoring.GetFrecencyStore()
-	if err != nil || store == nil {
-		return ""
-	}
-	cwd := spec.GetCWD()
-	prefix := strings.TrimLeft(query, " ")
-
-	pid := workspace.DetectProjectIDCached(cwd)
-	ctxTimeout, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-
-	shName := ""
-	if shell.Current != nil {
-		shName = shell.Current.GetName()
-	}
-	dialect, _ := ctxcheck.DialectFromShell(shName)
-
-	debugPredict := os.Getenv("IRIS_DEBUG_PREDICT") == "1"
-
-	type candLog struct {
-		cmd     string
-		tier    int
-		scopes  int
-		verdict ctxcheck.Verdict
-		allow   bool
-	}
-	var logs []candLog
-
-	scopeOf := func(cmd string) int {
-		return store.ScopeCount(ctxTimeout, cmd)
-	}
-
-	evalCandidate := func(c scoring.Candidate) (bool, ctxcheck.Verdict, int) {
-		v := ctxcheck.ValidateWithTimeout(c.Cmd, cwd, dialect, 15*time.Millisecond)
-		scopes := -1
-		scopeQueryFn := func() int {
-			scopes = scopeOf(c.Cmd)
-			return scopes
-		}
-		allowed := ctxcheck.Allow(c, v, scopeQueryFn)
-		return allowed, v, scopes
-	}
-
-	var chosen string
-
-	{
-		candidates := store.PredictionSteps(ctxTimeout, session.execution(cwd))
-		if prefix == "" && !confident(candidates) {
-			candidates = nil
-		}
-		limit := min(len(candidates), 12)
-		for i := range limit {
-			c := candidates[i]
-			if len(c.Cmd) > 100 || strings.ContainsAny(c.Cmd, "\r\n") {
-				continue
-			}
-			if strings.EqualFold(c.Cmd, prefix) {
-				continue
-			}
-			if !strings.HasPrefix(c.Cmd, prefix) {
-				continue
-			}
-			allowed, v, scopes := evalCandidate(c)
-			if debugPredict && len(logs) < 5 {
-				logs = append(logs, candLog{cmd: c.Cmd, tier: c.Tier, scopes: scopes, verdict: v, allow: allowed})
-			}
-			if allowed {
-				chosen = c.Cmd
-				break
-			}
-		}
-	}
-
-	if chosen == "" {
-		candidates := store.QueryHistoryCandidates(ctxTimeout, prefix, cwd, pid)
-		if prefix == "" && !confident(candidates) {
-			return ""
-		}
-		limit := min(len(candidates), 12)
-		for i := range limit {
-			c := candidates[i]
-			if len(c.Cmd) > 100 || strings.ContainsAny(c.Cmd, "\r\n") {
-				continue
-			}
-			if prefix == "" && c.Tier < 1 {
-				continue
-			}
-			if strings.EqualFold(c.Cmd, prefix) {
-				continue
-			}
-			allowed, v, scopes := evalCandidate(c)
-			if debugPredict && len(logs) < 5 {
-				logs = append(logs, candLog{cmd: c.Cmd, tier: c.Tier, scopes: scopes, verdict: v, allow: allowed})
-			}
-			if allowed {
-				chosen = c.Cmd
-				break
-			}
-		}
-	}
-
-	if debugPredict {
-		var parts []string
-		for _, l := range logs {
-			scopeStr := "-"
-			if l.scopes >= 0 {
-				scopeStr = strconv.Itoa(l.scopes)
-			}
-			parts = append(parts, fmt.Sprintf("%q(tier=%d,scopes=%s,v=%s,allow=%v)", l.cmd, l.tier, scopeStr, l.verdict, l.allow))
-		}
-		msg := fmt.Sprintf("[PREDICT] cwd=%s prefix=%q chosen=%q top5=[%s]", cwd, prefix, chosen, strings.Join(parts, ", "))
-		logPredictionDebug(msg)
-	}
-
-	return chosen
-}
-
-func confident(c []scoring.Candidate) bool {
-	return len(c) > 0 && c[0].Count >= 2 && (len(c) == 1 || c[0].Count > c[1].Count || c[1].Tier == 0)
-}
-
 func loadMode() string {
 	mode := config.Get().Core.Mode
 	if mode == "last" {
@@ -624,7 +499,18 @@ func runWrapper() {
 	disableGhostText.Store(config.Get().UI.GhostText == config.GhostTextOff)
 	var renderOverlayFn atomic.Value // holds func()
 	renderOverlayFn.Store(func() {})
+	predictions := predictionCache{refresh: make(chan struct{}, 1)}
+	predictCtx, stopPredict := context.WithCancel(context.Background())
+	defer stopPredict()
+	go predictions.run(predictCtx, session, func() {
+		if render, ok := renderOverlayFn.Load().(func()); ok {
+			render()
+		}
+	})
+	predictions.request()
 	config.AutoDetectConfigChange(func(cfg *config.Config) {
+		predictions.reset()
+		predictions.request()
 		disableGhostText.Store(cfg.UI.GhostText == config.GhostTextOff)
 		if renderer, ok := renderOverlayFn.Load().(func()); ok {
 			renderer()
@@ -939,7 +825,12 @@ func runWrapper() {
 			}
 
 			if cwd, ok := strings.CutPrefix(query, "IRIS_CWD:"); ok {
+				changed := cwd != spec.GetCWD()
 				spec.SetCWD(cwd)
+				if changed {
+					predictions.reset()
+					predictions.request()
+				}
 				workspace.InvalidateProjectIDCache()
 				syncProcessCWD(cwd)
 				if watchdogCWD != nil {
@@ -981,6 +872,7 @@ func runWrapper() {
 				cursorOffset = 0
 				bufferMu.Unlock()
 				if cmd != "" {
+					predictions.reset()
 					startCWD = spec.GetCWD()
 					cwd := startCWD
 					pending = integration.StartCommand(cmd, func() scoring.Execution { return session.execution(cwd) })
@@ -1012,7 +904,7 @@ func runWrapper() {
 						spec.ApplySessionEnvFromCommand(cmdToRecord)
 					}
 					spec.RecordUsedVarsFromCommand(cmdToRecord)
-					pending.Finish(exitCode)
+					pending.Finish(exitCode, predictions.request)
 					pending = nil
 					cwd := startCWD
 					prevSkeleton, prevCwd := getPrevRecordedInfo()
@@ -1257,16 +1149,18 @@ func runWrapper() {
 			// is not the same as nothing being typed.
 			if queryForSearch == "" && !overlay.IsVisible() {
 				if config.Get().Core.Prediction && !disableGhostText.Load() {
-					predicted := session.findPredictedCommand("")
+					predicted := predictions.find("", getShellName())
 					bufferMu.Lock()
-					if naiveBuffer == "" {
-						overlay.SetPrediction(predicted)
-						if predicted != "" {
-							b.WriteString(overlay.RenderGhostText("", false, true))
-							bufferMu.Unlock()
-							writeStdout([]byte(b.String()))
-							return
-						}
+					if naiveBuffer != "" || isCommandActive.Load() {
+						bufferMu.Unlock()
+						return
+					}
+					overlay.SetPrediction(predicted)
+					if predicted != "" {
+						b.WriteString(overlay.RenderGhostText("", false, true))
+						bufferMu.Unlock()
+						writeStdout([]byte(b.String()))
+						return
 					}
 					bufferMu.Unlock()
 				}
@@ -1286,23 +1180,17 @@ func runWrapper() {
 			}
 			logger.Debugf("Render results found: %d", len(results))
 
-			if config.Get().Core.Prediction {
-				curr := overlay.GetPrediction()
-				trimmedBuf := strings.TrimSpace(bufCopy)
-				if curr != "" && trimmedBuf != "" && strings.HasPrefix(strings.ToLower(curr), strings.ToLower(trimmedBuf)) && !strings.EqualFold(curr, trimmedBuf) {
-					// retain active prediction while user types matching prefix
-				} else {
-					predicted := session.findPredictedCommand(bufCopy)
-					bufferMu.Lock()
-					if naiveBuffer == bufCopy {
-						overlay.SetPrediction(predicted)
-					}
-					bufferMu.Unlock()
-				}
-			} else {
-				overlay.SetPrediction("")
+			predicted := ""
+			if offsetCopy == 0 && !disableGhostText.Load() {
+				predicted = predictions.find(bufCopy, getShellName())
 			}
-
+			bufferMu.Lock()
+			stale := naiveBuffer != queryForSearch || cursorOffset != offsetCopy || isCommandActive.Load()
+			bufferMu.Unlock()
+			if stale {
+				return
+			}
+			overlay.SetPrediction(predicted)
 			if offsetCopy > 0 && tail != "" && modeCopy == "spec" {
 				for i := range results {
 					if !strings.HasSuffix(results[i].Cmd, tail) {
@@ -1399,6 +1287,12 @@ func runWrapper() {
 				continue
 			}
 
+			if session.pane != "" && config.Get().Core.Prediction {
+				now := time.Now().UnixNano()
+				if now-predictions.last.Swap(now) > int64(250*time.Millisecond) {
+					predictions.request()
+				}
+			}
 			if paste == nil && n > 2 && inputSlice[0] != '\033' {
 				writeStdout([]byte(overlay.HideGhostTextSync()))
 				if overlay.IsVisible() {

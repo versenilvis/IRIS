@@ -69,13 +69,16 @@ type PendingCommand struct {
 	id    int64
 }
 
-func (p *PendingCommand) Finish(code int) {
+func (p *PendingCommand) Finish(code int, after func()) {
 	if p == nil {
 		return
 	}
 	elapsed := time.Since(p.start)
 	go func() {
 		<-p.ready
+		if after != nil {
+			defer after()
+		}
 		if p.id == 0 {
 			return
 		}

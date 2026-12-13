@@ -21,9 +21,13 @@ func TestPredictionUsesOutcomeAndPane(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var cache PredictionHistory
 	expect := func(cmd string) {
 		t.Helper()
-		got := f.PredictionSteps(ctx, scope)
+		got, err := cache.Refresh(ctx, f, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if cmd == "" && len(got) == 0 {
 			return
 		}
@@ -46,4 +50,29 @@ func TestPredictionUsesOutcomeAndPane(t *testing.T) {
 	expect("commit")
 	add("now", "b", "test", 21, 22, 130)
 	expect("")
+}
+
+func TestRefreshPendingExecution(t *testing.T) {
+	f := newTestStore(t)
+	ctx := t.Context()
+	run := Execution{Session: "other", Pane: "p", CWD: "dir"}
+	id, err := f.StartExecution(ctx, HistoryEntry{Cmd: "just dev", RanAtNS: 10}, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.Session = "current"
+	var cache PredictionHistory
+	check := func(n int) {
+		t.Helper()
+		got, e := cache.Refresh(ctx, f, run)
+		if e != nil || len(got) != n || n == 1 && got[0].Count != 1 {
+			t.Fatalf("got %v, %v", got, e)
+		}
+	}
+	check(0)
+	if err = f.FinishExecution(ctx, id, time.Second, 0); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	check(1)
 }

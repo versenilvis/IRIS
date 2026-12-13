@@ -36,8 +36,8 @@ func TestOverlappingCommandsFinishBeforeHistoryInsert(t *testing.T) {
 	}
 	a := StartCommand("echo $PATH", func() scoring.Execution { return scoring.Execution{Session: "w", Pane: "a", CWD: "/a"} })
 	b := StartCommand("echo $PATH", func() scoring.Execution { return scoring.Execution{Session: "w", Pane: "b", CWD: "/b"} })
-	b.Finish(1)
-	a.Finish(0)
+	b.Finish(1, nil)
+	a.Finish(0, nil)
 	if err = tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}

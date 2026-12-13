@@ -41,6 +41,7 @@ type SequenceEntry struct {
 }
 
 type Candidate struct {
+	Scopes   int
 	Cmd      string
 	Tier     int
 	Count    int
@@ -542,9 +543,10 @@ type localRow struct {
 }
 
 type globalRow struct {
-	cmd   string
-	total int
-	last  time.Time
+	scopes int
+	cmd    string
+	total  int
+	last   time.Time
 }
 
 func tierOf(rowCwd, rowPID, cwd, pid string) int {
@@ -595,7 +597,7 @@ func rank(local []localRow, global []globalRow, cwd, pid string) []Candidate {
 		if _, ok := m[g.cmd]; ok {
 			continue
 		}
-		m[g.cmd] = &Candidate{Cmd: g.cmd, Tier: 0, Count: g.total, LastUsed: g.last}
+		m[g.cmd] = &Candidate{Cmd: g.cmd, Scopes: g.scopes, Tier: 0, Count: g.total, LastUsed: g.last}
 	}
 	out := make([]Candidate, 0, len(m))
 	for _, c := range m {
@@ -678,7 +680,7 @@ func (f *FrecencyStore) QueryHistoryCandidates(ctx context.Context, prefix, cwd,
 		localArgs = append(localArgs, LocalLimit)
 	}
 
-	globalSQL := "SELECT cmd, SUM(count), MAX(last_used) FROM history_entries WHERE count > 0" + matchClause + "\nGROUP BY cmd ORDER BY SUM(count) DESC LIMIT ?"
+	globalSQL := "SELECT cmd, SUM(count), MAX(last_used), COUNT(DISTINCT COALESCE(NULLIF(project_id,''),cwd)) FROM history_entries WHERE count > 0" + matchClause + "\nGROUP BY cmd ORDER BY SUM(count) DESC LIMIT ?"
 	globalArgs := append(append([]any(nil), matchArgs...), GlobalLimit)
 
 	func() {
@@ -710,13 +712,13 @@ func (f *FrecencyStore) QueryHistoryCandidates(ctx context.Context, prefix, cwd,
 			defer func() { _ = gRows.Close() }()
 			for gRows.Next() {
 				var cmd, lastRaw string
-				var total int
-				if scanErr := gRows.Scan(&cmd, &total, &lastRaw); scanErr == nil {
+				var total, scopes int
+				if scanErr := gRows.Scan(&cmd, &total, &lastRaw, &scopes); scanErr == nil {
 					t, _ := parseTimestamp(lastRaw)
 					global = append(global, globalRow{
 						cmd:   cmd,
-						total: total,
-						last:  t,
+						total: total, scopes: scopes,
+						last: t,
 					})
 				}
 			}
