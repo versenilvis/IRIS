@@ -63,13 +63,13 @@ func RecordSessionCommand(cmd string) {
 	defer mu.Unlock()
 
 	if historyStore != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		defer cancel()
-		if err := historyStore.RecordHistory(ctx, cmd); err != nil {
-			logger.Warnf("Cannot persist history: %v", err)
-		}
+		persistCommand(historyStore, cmd)
 	}
-	historyCache = nil
+	if historyStore != nil && historyCache != nil && lastAtuinMode == 0 {
+		promoteHistory(cmd)
+	} else {
+		historyCache = nil
+	}
 
 	sessionHistoryMu.Lock()
 	defer sessionHistoryMu.Unlock()
@@ -78,6 +78,41 @@ func RecordSessionCommand(cmd string) {
 		return
 	}
 	sessionHistory = append(sessionHistory, cmd)
+}
+
+func persistCommand(store *scoring.FrecencyStore, cmd string) {
+	// SQLite can stay in its busy handler after a context deadline. Let a
+	// contended write finish without holding Enter behind another terminal.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := store.RecordHistory(ctx, cmd); err != nil {
+			logger.Warnf("Cannot persist history: %v", err)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Millisecond):
+	}
+}
+
+func promoteHistory(cmd string) {
+	nextID := 1
+	if len(historyCache) > 0 {
+		nextID = idMapCache[historyCache[0]] + 1
+	}
+	index := slices.Index(historyCache, cmd)
+	if index < 0 {
+		index = len(historyCache)
+		historyCache = append(historyCache, "")
+		searcherCache = nil
+	}
+	copy(historyCache[1:], historyCache[:index])
+	historyCache[0] = cmd
+	idMapCache[cmd] = nextID
+	sourceMapCache[cmd] = "session"
 }
 
 type HistResult struct {
@@ -233,34 +268,39 @@ func loadHistory(ctx context.Context, path, name string) ([]scoring.HistoryEntry
 		return entries, err
 	}
 
-	var fallback []scoring.HistoryEntry
-	if importPending {
-		entries, err := shellHistory(path, name)
-		if err == nil {
-			// Most shell rewrites only append commands IRIS has already recorded.
-			if storeVersion != 0 && sourceMapCache != nil {
-				entries = slices.DeleteFunc(entries, func(e scoring.HistoryEntry) bool {
-					return sourceMapCache[e.Cmd] == "history"
-				})
-			}
-			err = historyStore.ImportHistory(ctx, entries)
-		}
-		if err != nil {
-			logger.Warnf("Cannot import shell history: %v", err)
-			slices.Reverse(entries)
-			fallback = entries
-		} else {
-			importPending = false
-		}
-	}
-
 	stored, err := historyStore.History(ctx)
-	if err == nil {
-		return append(stored, fallback...), nil
+	if err != nil {
+		logger.Warnf("Cannot load IRIS history: %v", err)
+		entries, readErr := shellHistory(path, name)
+		slices.Reverse(entries)
+		return entries, readErr
 	}
-	logger.Warnf("Cannot load IRIS history: %v", err)
+	if importPending {
+		known := make(map[string]bool, len(stored))
+		for _, item := range stored {
+			known[item.Cmd] = true
+		}
+		entries, importErr := importShell(ctx, path, name, func(cmd string) bool { return known[cmd] })
+		if importErr != nil {
+			logger.Warnf("Cannot import shell history: %v", importErr)
+			slices.Reverse(entries)
+			return append(stored, entries...), nil
+		}
+		if len(entries) > 0 {
+			return historyStore.History(ctx)
+		}
+	}
+	return stored, nil
+}
+
+func importShell(ctx context.Context, path, name string, known func(string) bool) ([]scoring.HistoryEntry, error) {
 	entries, err := shellHistory(path, name)
-	slices.Reverse(entries)
+	if err != nil {
+		return nil, err
+	}
+	entries = slices.DeleteFunc(entries, func(e scoring.HistoryEntry) bool { return known(e.Cmd) })
+	err = historyStore.ImportHistory(ctx, entries)
+	importPending = err != nil
 	return entries, err
 }
 
@@ -323,7 +363,16 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 	if info, err := os.Stat(histFile); err == nil {
 		if info.ModTime().UnixNano() != lastModTime {
 			importPending = true
-			historyCache = nil // force reload
+			if historyStore != nil && historyCache != nil && atuinMode == 0 {
+				added, importErr := importShell(context.Background(), histFile, shellName, func(cmd string) bool {
+					return sourceMapCache[cmd] != ""
+				})
+				if importErr != nil || len(added) > 0 {
+					historyCache = nil
+				}
+			} else {
+				historyCache = nil
+			}
 			lastModTime = info.ModTime().UnixNano()
 		}
 	}
@@ -333,7 +382,10 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 	// Check other terminals immediately on open and throttle checks while typing.
 	if historyStore != nil && !atuinOnly && (query == "" || time.Now().After(nextVersionCheck)) {
 		nextVersionCheck = time.Now().Add(250 * time.Millisecond)
-		if version, err := historyStore.HistoryVersion(ctx); err == nil && version != storeVersion {
+		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Millisecond)
+		version, err := historyStore.HistoryVersion(checkCtx)
+		cancel()
+		if err == nil && version != storeVersion {
 			storeVersion = version
 			historyCache = nil
 		}
@@ -349,8 +401,8 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 		}
 
 		historyCache = make([]string, 0, len(entries))
-		idMapCache = make(map[string]int)
-		sourceMapCache = make(map[string]string)
+		idMapCache = make(map[string]int, len(entries))
+		sourceMapCache = make(map[string]string, len(entries))
 		add := func(cmd, source string) {
 			if _, ok := sourceMapCache[cmd]; ok {
 				return
@@ -390,7 +442,7 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 		for i, cmd := range historyCache {
 			idMapCache[cmd] = len(historyCache) - i
 		}
-		searcherCache = fuzzy.NewPlainSearcher(historyCache)
+		searcherCache = nil
 	}
 
 	if query == "" {
@@ -476,6 +528,9 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 			}
 		}
 
+		if searcherCache == nil {
+			searcherCache = fuzzy.NewPlainSearcher(historyCache)
+		}
 		matches := searcherCache.SearchWithScores(q, &fuzzy.SearchOptions{Limit: 1000})
 		for _, m := range matches {
 			if seenCmds[m.Str] {

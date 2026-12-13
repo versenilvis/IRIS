@@ -2,11 +2,14 @@ package integration
 
 import (
 	"bufio"
+	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/versenilvis/iris/internal/config"
 	"github.com/versenilvis/iris/internal/scoring"
@@ -249,4 +252,108 @@ func TestHistorySurvivesShellDeletionAndSyncsTerminals(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("echo imported", "echo local", "echo first", "echo new")
+}
+
+func TestHistoryWhileAnotherTerminalHoldsWriteLock(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HISTFILE", filepath.Join(dir, "file"))
+	path := filepath.Join(dir, "history.db")
+	store, err := scoring.NewFrecencyStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	SetHistoryStore(store)
+	defer SetHistoryStore(nil)
+	oldSession := sessionHistory
+	sessionHistory = nil
+	defer func() { sessionHistory = oldSession }()
+	if _, err = SearchHistory("", nil); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(t.Context(), "INSERT INTO history_events(cmd,ran_at_ns) VALUES ('other',1)"); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	RecordSessionCommand("echo pending")
+	got, err := SearchHistory("", nil)
+	if err != nil || len(got) == 0 || got[0].Cmd != "echo pending" {
+		t.Fatalf("missing pending command: %v, %v", got, err)
+	}
+	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+		t.Errorf("blocked on SQLite for %v", elapsed)
+	}
+	if err = tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		entries, err := store.History(t.Context())
+		if err == nil && len(entries) == 1 && entries[0].Cmd == "echo pending" {
+			break
+		}
+		if err != nil || time.Now().After(deadline) {
+			t.Fatalf("write did not finish: %v, %v", entries, err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func BenchmarkHistory(b *testing.B) {
+	dir := b.TempDir()
+	file := filepath.Join(dir, "shell-history")
+	b.Setenv("HISTFILE", file)
+	var data strings.Builder
+	for i := range 10000 {
+		fmt.Fprintf(&data, "git checkout feature/project-%d -- src/file-%d.go\n", i, i)
+	}
+	if err := os.WriteFile(file, []byte(data.String()), 0600); err != nil {
+		b.Fatal(err)
+	}
+	store, err := scoring.NewFrecencyStore(filepath.Join(dir, "history.db"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer store.Close()
+	SetHistoryStore(store)
+	defer SetHistoryStore(nil)
+	oldSession := sessionHistory
+	sessionHistory = nil
+	defer func() { sessionHistory = oldSession }()
+	search := func(b *testing.B, query string) {
+		if results, err := SearchHistory(query, nil); err != nil || len(results) == 0 {
+			b.Fatalf("search returned %d results, err %v", len(results), err)
+		}
+	}
+	search(b, "")
+	b.Run("Reload", func(b *testing.B) {
+		for b.Loop() {
+			SetHistoryStore(store)
+			search(b, "")
+		}
+	})
+	b.Run("Typing", func(b *testing.B) {
+		search(b, "git ch")
+		for b.Loop() {
+			search(b, "git ch")
+		}
+	})
+	b.Run("RecordAndOpen", func(b *testing.B) {
+		i := 0
+		for b.Loop() {
+			RecordSessionCommand(fmt.Sprintf("echo test-%d", i))
+			search(b, "")
+			i++
+		}
+	})
 }
