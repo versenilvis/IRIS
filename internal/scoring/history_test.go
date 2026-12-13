@@ -2,6 +2,7 @@ package scoring
 
 import (
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -83,5 +84,33 @@ func TestImportHistoryAcrossBatches(t *testing.T) {
 	got, err := store.History(t.Context())
 	if err != nil || len(got) != 514 || got[0] != (HistoryEntry{Cmd: "0"}) || got[1].Cmd != "513" {
 		t.Fatalf("unexpected batch result: %d entries, first two %v, err %v", len(got), got[:min(2, len(got))], err)
+	}
+}
+
+func TestHistoryBackfill(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.db")
+	store, err := NewFrecencyStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	_, err = store.db.ExecContext(ctx, `DROP TRIGGER history_track_insert;
+DROP TABLE history_latest;
+INSERT INTO history_events(cmd, ran_at_ns) VALUES ('a', 10), ('b', 10), ('a', 5), ('c', 0);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = NewFrecencyStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	got, err := store.History(ctx)
+	want := []HistoryEntry{{"a", 10}, {"b", 10}, {"c", 0}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("backfill got %v, want %v, err %v", got, want, err)
 	}
 }

@@ -412,13 +412,14 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 		}
 
 		// A persisted session command keeps its database position across terminals.
-		persisted := make(map[string]bool, len(entries))
-		if historyStore != nil && atuinMode == 0 {
+		sessionHistoryMu.Lock()
+		var persisted map[string]bool
+		if historyStore != nil && atuinMode == 0 && len(sessionHistory) > 0 {
+			persisted = make(map[string]bool, len(entries))
 			for _, entry := range entries {
 				persisted[entry.Cmd] = true
 			}
 		}
-		sessionHistoryMu.Lock()
 		for _, cmd := range slices.Backward(sessionHistory) {
 			if !persisted[cmd] {
 				add(cmd, "session")

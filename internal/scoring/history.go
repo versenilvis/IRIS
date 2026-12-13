@@ -11,6 +11,49 @@ type HistoryEntry struct {
 	RanAtNS int64
 }
 
+func (f *FrecencyStore) initHistory(ctx context.Context) error {
+	// The trigger and its initial snapshot must become visible together.
+	var ready bool
+	if err := f.db.QueryRowContext(ctx, `SELECT EXISTS (
+    SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='history_track_insert'
+)`).Scan(&ready); err != nil || ready {
+		return err
+	}
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS history_latest (
+    cmd TEXT PRIMARY KEY,
+    ran_at_ns INTEGER NOT NULL,
+    event_id INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_history_latest_time ON history_latest(ran_at_ns, event_id);
+
+CREATE TRIGGER IF NOT EXISTS history_track_insert AFTER INSERT ON history_events
+BEGIN
+    INSERT INTO history_latest(cmd, ran_at_ns, event_id) VALUES (NEW.cmd, NEW.ran_at_ns, NEW.id)
+    ON CONFLICT(cmd) DO UPDATE SET
+        ran_at_ns = MAX(ran_at_ns, excluded.ran_at_ns),
+        event_id = MAX(event_id, excluded.event_id);
+END;
+
+INSERT OR IGNORE INTO history_latest(cmd, ran_at_ns, event_id)
+SELECT cmd, MAX(ran_at_ns), MAX(id) FROM history_events GROUP BY cmd;
+
+INSERT INTO history_events(cmd, ran_at_ns)
+SELECT cmd, COALESCE(MAX(unixepoch(last_used)), 0) * 1000000000
+FROM history_entries WHERE NOT EXISTS (SELECT 1 FROM history_events)
+GROUP BY cmd ORDER BY MAX(id);
+`)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (f *FrecencyStore) RecordHistory(ctx context.Context, cmd string) error {
 	_, err := f.db.ExecContext(ctx, "INSERT INTO history_events(cmd, ran_at_ns) VALUES (?, ?)", cmd, time.Now().UnixNano())
 	return err
@@ -44,7 +87,7 @@ func (f *FrecencyStore) ImportHistory(ctx context.Context, entries []HistoryEntr
 		values := strings.Repeat("(?,?),", len(args)/2)
 		query := `WITH incoming(cmd, ts) AS (VALUES ` + strings.TrimSuffix(values, ",") + `)
 INSERT INTO history_events(cmd, ran_at_ns)
-SELECT cmd,ts FROM incoming AS i WHERE NOT EXISTS (SELECT 1 FROM history_events h WHERE h.cmd=i.cmd)`
+SELECT cmd,ts FROM incoming AS i WHERE NOT EXISTS (SELECT 1 FROM history_latest h WHERE h.cmd=i.cmd)`
 		if _, err = tx.ExecContext(ctx, query, args...); err != nil {
 			return err
 		}
@@ -54,8 +97,7 @@ SELECT cmd,ts FROM incoming AS i WHERE NOT EXISTS (SELECT 1 FROM history_events 
 }
 
 func (f *FrecencyStore) History(ctx context.Context) ([]HistoryEntry, error) {
-	rows, err := f.db.QueryContext(ctx, `SELECT cmd, MAX(ran_at_ns) AS latest
-FROM history_events GROUP BY cmd ORDER BY latest DESC, MAX(id) DESC`)
+	rows, err := f.db.QueryContext(ctx, `SELECT cmd, ran_at_ns FROM history_latest ORDER BY ran_at_ns DESC, event_id DESC`)
 	if err != nil {
 		return nil, err
 	}

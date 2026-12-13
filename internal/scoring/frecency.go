@@ -105,12 +105,6 @@ CREATE TABLE IF NOT EXISTS history_events (
     cmd TEXT NOT NULL,
     ran_at_ns INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_history_events_cmd ON history_events(cmd, ran_at_ns);
-
-INSERT INTO history_events(cmd, ran_at_ns)
-SELECT cmd, COALESCE(MAX(unixepoch(last_used)), 0) * 1000000000
-FROM history_entries WHERE NOT EXISTS (SELECT 1 FROM history_events)
-GROUP BY cmd ORDER BY MAX(id);
 
 CREATE TABLE IF NOT EXISTS command_transitions (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -124,8 +118,10 @@ CREATE TABLE IF NOT EXISTS command_transitions (
 
 CREATE INDEX IF NOT EXISTS idx_transitions_prev_cwd ON command_transitions(prev_skeleton, cwd);
 `
-	_, err := f.db.ExecContext(ctxTimeout, schema)
-	return err
+	if _, err := f.db.ExecContext(ctxTimeout, schema); err != nil {
+		return err
+	}
+	return f.initHistory(ctxTimeout)
 }
 
 func (f *FrecencyStore) Record(ctx context.Context, cmd, cwd string, exitCode int) error {
@@ -519,7 +515,7 @@ func GetFrecencyStore() (*FrecencyStore, error) {
 func CloseGlobalFrecencyStore() {
 	globalFrecencyMu.Lock()
 	defer globalFrecencyMu.Unlock()
-	
+
 	if globalFrecencyStore != nil {
 		_ = globalFrecencyStore.Close()
 		globalFrecencyStore = nil
