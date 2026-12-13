@@ -1,0 +1,66 @@
+package scoring
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+func TestIndependentHistory(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "history.db")
+	open := func() *FrecencyStore {
+		t.Helper()
+		store, err := NewFrecencyStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		return store
+	}
+	old := open()
+	if _, err := old.db.ExecContext(ctx, `DROP TABLE history_events;
+INSERT INTO history_entries(cmd,cwd,last_used) VALUES
+("git status","/a","2025-01-02 00:00:00"),
+("git status","/b","2025-01-01 00:00:00"),
+("git push","/a","2025-01-01 06:00:00")`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store := open()
+	shell := []HistoryEntry{{"git push", 1750000000000000000}, {"echo b", 0}, {"echo a", 0}, {"echo b", 0}}
+	for range 2 {
+		if err := store.ImportHistory(ctx, shell); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want ...string) {
+		t.Helper()
+		got, err := store.History(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		for i, cmd := range want {
+			if got[i].Cmd != cmd {
+				t.Fatalf("got %v, want %v", got, want)
+			}
+		}
+	}
+	check("git status", "git push", "echo b", "echo a")
+	other := open()
+	for _, cmd := range []string{"git push", "git status", "git push"} {
+		if err := other.RecordHistory(ctx, cmd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("git push", "git status", "echo b", "echo a")
+	var count int
+	if err := store.db.QueryRowContext(ctx, "SELECT count(*) FROM history_events").Scan(&count); err != nil || count != 7 {
+		t.Fatalf("expected four unique seeds and three executions, got %d: %v", count, err)
+	}
+}

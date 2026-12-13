@@ -100,6 +100,18 @@ CREATE TABLE IF NOT EXISTS history_entries (
 
 CREATE INDEX IF NOT EXISTS idx_history_cwd_cmd ON history_entries(cwd, cmd);
 
+CREATE TABLE IF NOT EXISTS history_events (
+    id INTEGER PRIMARY KEY,
+    cmd TEXT NOT NULL,
+    ran_at_ns INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_history_events_cmd ON history_events(cmd, ran_at_ns);
+
+INSERT INTO history_events(cmd, ran_at_ns)
+SELECT cmd, COALESCE(MAX(unixepoch(last_used)), 0) * 1000000000
+FROM history_entries WHERE NOT EXISTS (SELECT 1 FROM history_events)
+GROUP BY cmd ORDER BY MAX(id);
+
 CREATE TABLE IF NOT EXISTS command_transitions (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     prev_skeleton TEXT NOT NULL,
