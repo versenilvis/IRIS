@@ -185,8 +185,13 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
     fi
   }
 
+  _iris_ready=0
   _iris_bash_cmd_start() {
     _iris_ensure_precmd
+    # DEBUG also fires for prompt hooks and each part of a compound command.
+    (( _iris_ready )) || return 0
+    _iris_ready=0
+    [[ $BASH_COMMAND == _iris_precmd || $BASH_COMMAND == _iris_save_exit ]] && return 0
     printf 'IRIS_CMD_START\0' >&$IRIS_FD 2>/dev/null
   }
 
@@ -203,6 +208,7 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
     _iris_send_shell
     printf 'IRIS_CWD:%%s\0' "$PWD" >&$IRIS_FD 2>/dev/null
     _iris_send_aliases
+    _iris_ready=1
     printf 'IRIS_CMD_STOP:%%d\0' "$iris_exit_code" >&$IRIS_FD 2>/dev/null
   }
 

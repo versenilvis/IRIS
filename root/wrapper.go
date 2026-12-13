@@ -204,7 +204,7 @@ func runWrapper() {
 	restoreStdoutTTY()
 	spec.LoadSessionVarsFromEnv()
 	var naiveBuffer string
-	var lastSubmittedCommand string
+	var submitted, confirmed string
 	var pendingMultiline string
 	var suppressRenderLine string
 	var suppressRenderUntil time.Time
@@ -426,6 +426,7 @@ func runWrapper() {
 	var shellPGID atomic.Int64
 	shellPGID.Store(int64(initialPGID))
 	var isCommandActive atomic.Bool
+	var shellExecuting atomic.Bool
 	var isAltScreenActive atomic.Bool
 
 	switchActiveShell := func(newShell string, newPGID int) {
@@ -437,6 +438,7 @@ func runWrapper() {
 		}
 		activeShellMu.Unlock()
 		if switched {
+			shellExecuting.Store(false)
 			shell.Init(newShell)
 			spec.ActivateShellAliases(newShell)
 		}
@@ -538,6 +540,10 @@ func runWrapper() {
 		pgrp, pgrpErr := unix.IoctlGetInt(int(ptmx.Fd()), unix.TIOCGPGRP)
 		if pgrpErr == nil {
 			if pgrp == activePGID {
+				// Builtins such as read -s keep the shell in the foreground.
+				if shellExecuting.Load() {
+					return true
+				}
 				isCommandActive.Store(false)
 				return false
 			}
@@ -773,12 +779,21 @@ func runWrapper() {
 			}
 
 			if query == "IRIS_CMD_START" {
+				shellExecuting.Store(true)
 				isCommandActive.Store(true)
 				bufferSynced.Store(true)
 				bufferMu.Lock()
+				cmd := submitted
+				submitted = ""
+				if cmd != "" {
+					confirmed = cmd
+				}
 				naiveBuffer = ""
 				cursorOffset = 0
 				bufferMu.Unlock()
+				if cmd != "" {
+					integration.RecordSessionCommand(cmd)
+				}
 				writeStdout([]byte(overlay.ClearAndDisable()))
 				SetCurrentAISuggestion(nil)
 				continue
@@ -797,8 +812,9 @@ func runWrapper() {
 				isAltScreenActive.Store(false)
 				SetCurrentAISuggestion(nil)
 				bufferMu.Lock()
-				cmdToRecord := lastSubmittedCommand
-				lastSubmittedCommand = ""
+				cmdToRecord := strings.TrimSpace(confirmed)
+				confirmed, submitted = "", ""
+				shellExecuting.Store(false)
 				pendingMultiline = ""
 				bufferMu.Unlock()
 				if cmdToRecord != "" {
@@ -1529,17 +1545,16 @@ func runWrapper() {
 					needsMore := spec.NeedsLineContinuation(fullCmd)
 					if needsMore {
 						pendingMultiline = fullCmd
-						lastSubmittedCommand = ""
-					} else {
+					} else if submitted == "" && !shellExecuting.Load() {
+						// Typeahead for a builtin must not replace the command awaiting confirmation.
 						pendingMultiline = ""
-						lastSubmittedCommand = strings.TrimSpace(fullCmd)
+						submitted = fullCmd
 					}
 					naiveBuffer = ""
 					cursorOffset = 0
 					bufferMu.Unlock()
 
 					if !needsMore {
-						integration.RecordSessionCommand(fullCmd)
 						isCommandActive.Store(true)
 					}
 					activeModeMu.Lock()
@@ -1754,7 +1769,7 @@ func runWrapper() {
 					cursorOffset = 0
 					if b == 0x03 {
 						pendingMultiline = ""
-						lastSubmittedCommand = ""
+						submitted = ""
 					}
 					bufferMu.Unlock()
 					activeModeMu.Lock()
