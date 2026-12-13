@@ -625,3 +625,11 @@ Feel free to reach out via:
 - [Email](mailto:versedev.store@proton.me)
 - [Twitter](https://twitter.com/versenilvis)
 - [GitHub issues](https://github.com/versenilvis/iris/issues/new)
+
+## Contributors
+
+Thanks to all our contributors!
+
+<a href="https://github.com/versenilvis/iris/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=versenilvis/iris&max=300&columns=24" alt="All Iris's contributors" />
+</a>
