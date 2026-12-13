@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Gaurav-Gosain/tuitest"
 	"github.com/versenilvis/iris/integration"
 	"github.com/versenilvis/iris/internal/scoring"
 )
@@ -32,7 +33,7 @@ func predictionHome(t *testing.T) string {
 	_ = os.WriteFile(filepath.Join(home, "justfile"), []byte("build:\n\techo building\nreload:\n\techo reloading\n"), 0o644)
 	_ = store.Record(ctx, "just reload", home, 0)
 	_ = store.Record(ctx, "git add .", home, 0)
-	_ = store.RecordSequence(ctx, "git add .", "git commit", home, 0)
+
 	return home
 }
 
@@ -93,32 +94,69 @@ func TestPredictionUnrelatedInputDoesNotShowOrExpand(t *testing.T) {
 	}
 }
 
-func TestPredictionRightArrowExpandsPredictionWhileMenuIsOpen(t *testing.T) {
-	home := predictionHome(t)
-	hist := ": 1700000000:0;just build\n: 1700000001:0;just reload\n"
-	if err := os.WriteFile(filepath.Join(home, ".zsh_history"), []byte(hist), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	term := startIn(t, home, "IRIS_CORE_MODE=history")
-	defer func() { _ = term.Close() }()
-
-	if err := term.Type("just"); err != nil {
-		t.Fatal(err)
-	}
-	if err := term.WaitForText("Accept", 10*time.Second); err != nil {
-		t.Fatalf("menu did not appear: %v\n%s", err, screen(term))
-	}
-
-	// right arrow must expand prediction ("just reload"), not act like Tab
-	if err := term.SendKeys("\x1b[C"); err != nil {
-		t.Fatal(err)
-	}
-	if err := term.WaitStable(2 * time.Second); err != nil {
-		t.Fatal(err)
-	}
-
-	if got := promptLine(t, term); got != "just reload" {
-		t.Fatalf("prompt = %q; want 'just reload'\nscreen:\n%s", got, screen(term))
+func TestSeparatePredictionBindings(t *testing.T) {
+	for _, mode := range []string{"history", "spec"} {
+		for _, key := range []string{"tab", "right", "disabled"} {
+			t.Run(mode+"/"+key, func(t *testing.T) {
+				home := predictionHome(t)
+				store, err := scoring.NewFrecencyStore(filepath.Join(home, ".local/share/iris/history.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, session := range []string{"one", "two"} {
+					if e := store.Record(t.Context(), "just build", home, 0); e != nil {
+						t.Fatal(e)
+					}
+					id, e := store.StartExecution(t.Context(), scoring.HistoryEntry{Cmd: "just reload", RanAtNS: 1}, scoring.Execution{Session: session, Pane: session, CWD: home})
+					if e != nil {
+						t.Fatal(e)
+					}
+					if e = store.FinishExecution(t.Context(), id, time.Second, 0); e != nil {
+						t.Fatal(e)
+					}
+				}
+				if err = store.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if key == "disabled" {
+					if err := os.WriteFile(filepath.Join(home, ".config/iris/config.toml"), []byte("[core]\nprediction=false\n"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(filepath.Join(home, ".zsh_history"), []byte(": 1700000000:0;just build\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				term := startIn(t, home, "IRIS_CORE_MODE="+mode)
+				if err := term.Type("just "); err != nil {
+					t.Fatal(err)
+				}
+				if err := term.WaitForText("Accept", 3*time.Second); err != nil {
+					t.Fatalf("missing menu: %s", screen(term))
+				}
+				if err := term.WaitStable(time.Second); err != nil {
+					t.Fatal(err)
+				}
+				line := promptLine(t, term)
+				if !strings.HasPrefix(line, "just build") || strings.Contains(line, integration.PredictionSymbol+" just reload") != (key != "disabled") {
+					t.Fatalf("unexpected hints: %s", screen(term))
+				}
+				want := "just build"
+				binding := tuitest.Tab
+				if key == "right" {
+					binding = "\x1b[C"
+					want = "just reload"
+				}
+				if err := term.SendKeys(binding); err != nil {
+					t.Fatal(err)
+				}
+				if err := term.WaitStable(time.Second); err != nil {
+					t.Fatal(err)
+				}
+				if got := promptLine(t, term); got != want {
+					t.Fatalf("want %q, got %q\n%s", want, got, screen(term))
+				}
+			})
+		}
 	}
 }
 

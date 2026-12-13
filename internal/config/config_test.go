@@ -534,3 +534,27 @@ func TestAIConfig_IsAuto(t *testing.T) {
 		t.Errorf("expected auto to be true when explicitly overridden to true")
 	}
 }
+
+func TestPredictionOptOut(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	path, err := ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"", "mode='spec'", "prediction=true", "prediction=false"} {
+		if value != "" {
+			if err = os.WriteFile(path, []byte("[core]\n"+value), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg, loadErr := Load()
+		if loadErr != nil || cfg.Core.Prediction != (value != "prediction=false") {
+			t.Fatalf("config %q: %v, %v", value, cfg, loadErr)
+		}
+	}
+}
