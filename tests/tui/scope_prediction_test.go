@@ -121,12 +121,21 @@ func TestScopePrediction_ProjectSubdirSharing_NoParentLeak(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx := context.Background()
+			ctx := t.Context()
 			for range 5 {
-				_ = store.Record(ctx, "mycustomtool run", backend, 0)
-				_ = store.Record(ctx, "projectapp start", repo, 0)
+				if err = store.Record(ctx, "echo parent", parent, 0); err != nil {
+					t.Fatal(err)
+				}
+				if err = store.Record(ctx, "mycustomtool run", backend, 0); err != nil {
+					t.Fatal(err)
+				}
+				if err = store.Record(ctx, "projectapp start", repo, 0); err != nil {
+					t.Fatal(err)
+				}
 			}
-			_ = store.Close()
+			if err = store.Close(); err != nil {
+				t.Fatal(err)
+			}
 
 			// isolate each terminal session in a subtest so tuitest cleanup runs before the next starts
 			t.Run("repo_root", func(t *testing.T) {
@@ -134,9 +143,8 @@ func TestScopePrediction_ProjectSubdirSharing_NoParentLeak(t *testing.T) {
 				if err := termRepo.Type("mycustomtool "); err != nil {
 					t.Fatal(err)
 				}
-				_ = termRepo.WaitStable(2 * time.Second)
-				if got := screen(termRepo); !strings.Contains(got, "mycustomtool run") {
-					t.Fatalf("expected 'mycustomtool run' in repo root, got:\n%s", got)
+				if err := termRepo.WaitForText(integration.PredictionSymbol+" mycustomtool run", 2*time.Second); err != nil {
+					t.Fatalf("waiting for mycustomtool run prediction: %v\n%s", err, screen(termRepo))
 				}
 			})
 
@@ -145,18 +153,23 @@ func TestScopePrediction_ProjectSubdirSharing_NoParentLeak(t *testing.T) {
 				if err := termBackend.Type("projectapp "); err != nil {
 					t.Fatal(err)
 				}
-				_ = termBackend.WaitStable(2 * time.Second)
-				if got := screen(termBackend); !strings.Contains(got, "projectapp start") {
-					t.Fatalf("expected 'projectapp start' in backend subdir, got:\n%s", got)
+				if err := termBackend.WaitForText(integration.PredictionSymbol+" projectapp start", 2*time.Second); err != nil {
+					t.Fatalf("waiting for projectapp start prediction: %v\n%s", err, screen(termBackend))
 				}
 			})
 
 			t.Run("parent_dir", func(t *testing.T) {
 				termParent := startInDirShell(t, home, parent, sh, "IRIS_CORE_MODE=history")
+				// Prove preload finished before checking that project commands are absent.
+				if err := termParent.WaitForText(integration.PredictionSymbol+" echo parent", 2*time.Second); err != nil {
+					t.Fatalf("waiting for parent prediction: %v\n%s", err, screen(termParent))
+				}
 				if err := termParent.Type("mycustomtool "); err != nil {
 					t.Fatal(err)
 				}
-				_ = termParent.WaitStable(2 * time.Second)
+				if err := termParent.WaitStable(2 * time.Second); err != nil {
+					t.Fatal(err)
+				}
 				if got := screen(termParent); strings.Contains(got, "mycustomtool run") {
 					t.Fatalf("expected no leak of 'mycustomtool run' in parent, got:\n%s", got)
 				}
