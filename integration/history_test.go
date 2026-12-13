@@ -3,6 +3,7 @@ package integration
 import (
 	"bufio"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -166,20 +167,20 @@ func TestSearchHistory_FuzzyMatchPreserved(t *testing.T) {
 	}
 }
 
-func TestMultilineHistoryFiles(t *testing.T) {
+func TestShellHistoryTimestampsAndMultilineCommands(t *testing.T) {
 	const want = "echo first\n  echo second \\\n  third; echo last"
 	zsh := ": 1700000000:0;" + strings.ReplaceAll(want, "\n", "\\\n") + "\necho next\n"
-	scanner := bufio.NewScanner(strings.NewReader(zsh))
-	if !scanner.Scan() {
-		t.Fatal("missing entry")
-	}
-	if got := zshHistoryEntry(scanner, scanner.Text()); got != want {
-		t.Fatalf("zsh history = %q, want %q", got, want)
-	}
-	if !scanner.Scan() || scanner.Text() != "echo next" {
-		t.Fatal("consumed the next history entry")
-	}
-	if got := fishHistoryEscapes.Replace(`echo first\n  echo second \\\n  third; echo last`); got != want {
-		t.Fatalf("fish history = %q, want %q", got, want)
+	for _, tc := range []struct {
+		shell, history, cmd string
+	}{
+		{"zsh", zsh, want},
+		{"fish", "- cmd: echo first\\n  echo second \\\\\\n  third; echo last\n  when: 1700000000\n- cmd: echo next\n", want},
+		{"bash", "#1700000000\necho first\necho next\n", "echo first"},
+	} {
+		got := readShellHistory(bufio.NewScanner(strings.NewReader(tc.history)), tc.shell)
+		expected := []historyEntry{{tc.cmd, 1700000000}, {"echo next", 0}}
+		if !slices.Equal(got, expected) {
+			t.Errorf("%s: got %v, want %v", tc.shell, got, expected)
+		}
 	}
 }

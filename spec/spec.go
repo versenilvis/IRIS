@@ -55,14 +55,15 @@ func (o *Option) ConsumesArg() bool {
 
 // Suggestion represents an item in the suggestion menu
 type Suggestion struct {
-	Cmd        string
-	Desc       string
-	Icon       string
-	Source     string // "history", "spec", "ai"
-	Confidence int    // 0-100
-	Priority   int    // static author priority
-	NoSpace    bool
-	IsFile     bool
+	Cmd          string
+	Desc         string
+	Icon         string
+	Source       string // "history", "spec", "ai"
+	Confidence   int    // 0-100
+	Priority     int    // static author priority
+	NoSpace      bool
+	IsFile       bool
+	LastUsedUnix int64 `json:",omitempty"`
 }
 
 var Registry = map[string]*Spec{}

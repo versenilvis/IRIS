@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/versenilvis/fuzzy"
@@ -18,19 +20,23 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+type historyEntry struct {
+	cmd      string
+	lastUsed int64
+}
+
 var (
-	sessionHistory   []string
+	sessionHistory   []historyEntry
 	sessionHistoryMu sync.Mutex
 
 	historyCache   []string
-	idMapCache     map[string]int
-	sourceMapCache map[string]string
+	historyResults map[string]HistResult
 	searcherCache  *fuzzy.Searcher
 	mu             sync.Mutex
 	lastModTime    int64
 	lastHistFile   string
 
-	atuinCmds     []string
+	atuinCmds     []historyEntry
 	atuinLastMod  int64
 	lastAtuinMode int = -1
 )
@@ -46,24 +52,22 @@ func RecordSessionCommand(cmd string) {
 	sessionHistoryMu.Lock()
 	defer sessionHistoryMu.Unlock()
 
-	if len(sessionHistory) > 0 && sessionHistory[len(sessionHistory)-1] == cmd {
-		return
+	entry := historyEntry{cmd: cmd, lastUsed: time.Now().Unix()}
+	if n := len(sessionHistory); n > 0 && sessionHistory[n-1].cmd == cmd {
+		sessionHistory[n-1] = entry
+	} else {
+		sessionHistory = append(sessionHistory, entry)
 	}
-	sessionHistory = append(sessionHistory, cmd)
 	historyCache = nil // invalidate to merge session history on next search
 }
 
 type HistResult struct {
-	ID         int
-	Cmd        string
-	FuzzyScore int
-	Source     string
-	Tier       int
-}
-
-func init() {
-	idMapCache = make(map[string]int)
-	sourceMapCache = make(map[string]string)
+	ID           int
+	Cmd          string
+	FuzzyScore   int
+	Source       string
+	Tier         int
+	LastUsedUnix int64
 }
 
 func normalizeHistoryCommand(s string) string {
@@ -87,7 +91,7 @@ func normalizeHistoryCommand(s string) string {
 	return result.String()
 }
 
-func loadAtuinCmds() ([]string, error) {
+func loadAtuinCmds() ([]historyEntry, error) {
 	dbPath, err := config.AtuinDBPath()
 	if err != nil {
 		return nil, err
@@ -98,40 +102,75 @@ func loadAtuinCmds() ([]string, error) {
 	}
 	defer db.Close()
 
-	rows, err := db.QueryContext(context.Background(), `SELECT command FROM history WHERE deleted_at IS NULL ORDER BY timestamp DESC LIMIT 10000`)
+	rows, err := db.QueryContext(context.Background(), `SELECT command, timestamp FROM history WHERE deleted_at IS NULL ORDER BY timestamp DESC LIMIT 10000`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
 	seen := make(map[string]bool)
-	var cmds []string
+	var cmds []historyEntry
 	for rows.Next() {
 		var cmd string
-		if err := rows.Scan(&cmd); err != nil {
+		var timestamp int64
+		if err := rows.Scan(&cmd, &timestamp); err != nil {
 			continue
 		}
 		cmd = normalizeHistoryCommand(cmd)
 		if cmd != "" && !seen[cmd] {
 			seen[cmd] = true
-			cmds = append(cmds, cmd)
+			cmds = append(cmds, historyEntry{cmd, timestamp / int64(time.Second)})
 		}
 	}
-	// reverse array to be oldest-first
-	for i, j := 0, len(cmds)-1; i < j; i, j = i+1, j-1 {
-		cmds[i], cmds[j] = cmds[j], cmds[i]
-	}
+	slices.Reverse(cmds)
 	return cmds, rows.Err()
 }
 
 var fishHistoryEscapes = strings.NewReplacer(`\\`, `\`, `\n`, "\n")
 
-func zshHistoryEntry(scanner *bufio.Scanner, line string) string {
-	if strings.HasPrefix(line, ": ") {
-		if _, command, ok := strings.Cut(line, ";"); ok {
-			line = command
+func readShellHistory(scanner *bufio.Scanner, name string) []historyEntry {
+	var entries []historyEntry
+	var timestamp int64
+	for scanner.Scan() {
+		line := scanner.Text()
+		cmd := line
+		switch name {
+		case "zsh":
+			if header, ok := strings.CutPrefix(line, ": "); ok {
+				meta, body, found := strings.Cut(header, ";")
+				seconds, _, extended := strings.Cut(meta, ":")
+				if found && extended {
+					timestamp, _ = strconv.ParseInt(seconds, 10, 64)
+					cmd = body
+				}
+			}
+			cmd = zshHistoryEntry(scanner, cmd)
+		case "bash":
+			if seconds, ok := strings.CutPrefix(line, "#"); ok {
+				if value, err := strconv.ParseInt(seconds, 10, 64); err == nil {
+					timestamp = value
+					continue
+				}
+			}
+		case "fish":
+			if body, ok := strings.CutPrefix(line, "- cmd: "); ok {
+				cmd = fishHistoryEscapes.Replace(body)
+			} else {
+				if seconds, ok := strings.CutPrefix(line, "  when: "); ok && len(entries) > 0 {
+					entries[len(entries)-1].lastUsed, _ = strconv.ParseInt(seconds, 10, 64)
+				}
+				continue
+			}
 		}
+		if strings.TrimSpace(cmd) != "" {
+			entries = append(entries, historyEntry{normalizeHistoryCommand(cmd), timestamp})
+		}
+		timestamp = 0
 	}
+	return entries
+}
+
+func zshHistoryEntry(scanner *bufio.Scanner, line string) string {
 	if !strings.HasSuffix(line, "\\") {
 		return line
 	}
@@ -176,7 +215,6 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 
 	if histFile != lastHistFile {
 		historyCache = nil
-		idMapCache = make(map[string]int)
 		lastModTime = 0
 		lastHistFile = histFile
 	}
@@ -205,7 +243,6 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 	if info, err := os.Stat(histFile); err == nil {
 		if info.ModTime().UnixNano() > lastModTime {
 			historyCache = nil // force reload
-			idMapCache = make(map[string]int)
 			lastModTime = info.ModTime().UnixNano()
 		}
 	}
@@ -220,100 +257,44 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 			defer func() { _ = file.Close() }()
 		}
 
-		var allCmds []string
-		if atuinMode == 1 && len(atuinCmds) > 0 {
-			// atuin only — prepend newest-first so the merge loop below works
-			allCmds = atuinCmds
-		} else {
-			if file != nil {
-				scanner := bufio.NewScanner(file)
-				scanner.Buffer(nil, 4*1024*1024)
-				for scanner.Scan() {
-					line := scanner.Text()
-					cmd := line
-
-					if shellName == "zsh" {
-						cmd = zshHistoryEntry(scanner, line)
-					} else if shellName == "bash" {
-						if strings.HasPrefix(line, "#") && len(line) > 1 {
-							isTimestamp := true
-							for _, c := range line[1:] {
-								if c < '0' || c > '9' {
-									isTimestamp = false
-									break
-								}
-							}
-							if isTimestamp {
-								continue
-							}
-						}
-					} else if shellName == "fish" {
-						if after, ok := strings.CutPrefix(line, "- cmd: "); ok {
-							cmd = fishHistoryEscapes.Replace(after)
-						} else {
-							continue
-						}
-					}
-
-					if strings.TrimSpace(cmd) != "" {
-						cmd = normalizeHistoryCommand(cmd)
-						allCmds = append(allCmds, cmd)
-					}
-				}
-				if scanner.Err() != nil {
-					_ = scanner.Err()
-				}
+		var allCmds []historyEntry
+		if file != nil && (atuinMode != 1 || len(atuinCmds) == 0) {
+			scanner := bufio.NewScanner(file)
+			scanner.Buffer(nil, 4*1024*1024)
+			allCmds = readShellHistory(scanner, shellName)
+			if err := scanner.Err(); err != nil {
+				return nil, err
 			}
-			// mode 2: append atuin (newer, higher priority) after shell file
-			if atuinMode == 2 && len(atuinCmds) > 0 {
-				allCmds = append(allCmds, atuinCmds...)
-			}
-		}
-
-		// build historyCache backwards so newest commands come first
-		seen := make(map[string]bool)
-		atuinSeen := make(map[string]bool)
-		for _, c := range atuinCmds {
-			atuinSeen[c] = true
 		}
 
 		historyCache = nil
-		idMapCache = make(map[string]int)
-		sourceMapCache = make(map[string]string)
-
+		historyResults = make(map[string]HistResult)
 		currentID := len(sessionHistory) + len(allCmds)
-
+		if atuinMode > 0 {
+			currentID += len(atuinCmds)
+		}
+		addEntries := func(entries []historyEntry, source string) {
+			for _, entry := range slices.Backward(entries) {
+				if prev, ok := historyResults[entry.cmd]; ok {
+					prev.LastUsedUnix = max(prev.LastUsedUnix, entry.lastUsed)
+					if source == "atuin" {
+						prev.Source = "atuin"
+					}
+					historyResults[entry.cmd] = prev
+					continue
+				}
+				historyCache = append(historyCache, entry.cmd)
+				historyResults[entry.cmd] = HistResult{ID: currentID, Cmd: entry.cmd, Source: source, LastUsedUnix: entry.lastUsed}
+				currentID--
+			}
+		}
 		sessionHistoryMu.Lock()
-		for _, cmd := range slices.Backward(sessionHistory) {
-
-			if !seen[cmd] {
-				historyCache = append(historyCache, cmd)
-				seen[cmd] = true
-				idMapCache[cmd] = currentID
-				if atuinSeen[cmd] {
-					sourceMapCache[cmd] = "atuin"
-				} else {
-					sourceMapCache[cmd] = "session"
-				}
-				currentID--
-			}
-		}
+		addEntries(sessionHistory, "session")
 		sessionHistoryMu.Unlock()
-
-		for _, cmd := range slices.Backward(allCmds) {
-
-			if !seen[cmd] {
-				historyCache = append(historyCache, cmd)
-				seen[cmd] = true
-				idMapCache[cmd] = currentID
-				if atuinSeen[cmd] {
-					sourceMapCache[cmd] = "atuin"
-				} else {
-					sourceMapCache[cmd] = "history"
-				}
-				currentID--
-			}
+		if atuinMode > 0 {
+			addEntries(atuinCmds, "atuin")
 		}
+		addEntries(allCmds, "history")
 
 		searcherCache = fuzzy.NewPlainSearcher(historyCache)
 	}
@@ -324,11 +305,7 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 
 		for i := range limit {
 			cmd := historyCache[i]
-			results = append(results, HistResult{
-				ID:     idMapCache[cmd],
-				Cmd:    cmd,
-				Source: sourceMapCache[cmd],
-			})
+			results = append(results, historyResults[cmd])
 		}
 		return results, nil
 	}
@@ -389,12 +366,9 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 			}
 
 			seenCmds[cmd] = true
-			results = append(results, HistResult{
-				ID:         idMapCache[cmd],
-				Cmd:        cmd,
-				FuzzyScore: 10000,
-				Source:     sourceMapCache[cmd],
-			})
+			result := historyResults[cmd]
+			result.FuzzyScore = 10000
+			results = append(results, result)
 			strictMatches++
 			if strictMatches >= 200 {
 				break
@@ -414,12 +388,9 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 			}
 
 			seenCmds[m.Str] = true
-			results = append(results, HistResult{
-				ID:         idMapCache[m.Str],
-				Cmd:        m.Str,
-				FuzzyScore: m.Score,
-				Source:     sourceMapCache[m.Str],
-			})
+			result := historyResults[m.Str]
+			result.FuzzyScore = m.Score
+			results = append(results, result)
 		}
 	}
 
@@ -435,12 +406,9 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 			cmdLow := strings.ToLower(cmd)
 			if cmdLow == altQLow || strings.HasPrefix(cmdLow, altQLow+" ") || (strings.Contains(altQLow, " ") && strings.HasPrefix(cmdLow, altQLow)) {
 				seenCmds[cmd] = true
-				results = append(results, HistResult{
-					ID:         idMapCache[cmd],
-					Cmd:        cmd,
-					FuzzyScore: 10000,
-					Source:     sourceMapCache[cmd],
-				})
+				result := historyResults[cmd]
+				result.FuzzyScore = 10000
+				results = append(results, result)
 			}
 		}
 	}

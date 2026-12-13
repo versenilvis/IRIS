@@ -3,6 +3,7 @@ package integration
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/versenilvis/iris/internal/config"
@@ -333,5 +334,21 @@ func TestDrawLeavesTheLineAloneWhenTheCursorIsNotAtTheEnd(t *testing.T) {
 
 	if strings.Contains(out, ansi.EraseLineRight) {
 		t.Error("redraw erased to end of line while the cursor was mid-command")
+	}
+}
+
+func TestHistoryAge(t *testing.T) {
+	now := time.Date(2026, 5, 20, 12, 0, 0, 0, time.Local).Unix()
+	for _, tc := range []struct {
+		last int64
+		want string
+	}{
+		{0, ""}, {now + 60, ""}, {now - 59, "just now"},
+		{now - 300, "5m ago"}, {now - 7200, "2h ago"},
+		{now - 86400, "1d ago"}, {now - 31*86400, "2026-04-19"},
+	} {
+		if got := historyAge(tc.last, now); got != tc.want {
+			t.Errorf("historyAge(%d) = %q, want %q", tc.last, got, tc.want)
+		}
 	}
 }
