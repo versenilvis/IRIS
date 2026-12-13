@@ -23,11 +23,16 @@ func seedHistory(t *testing.T, home, prefix string) {
 	}
 }
 
-func startWithHistory(t *testing.T, prefix string) *tuitest.Terminal {
+func startWithHistory(t *testing.T, prefix, extraRC string) *tuitest.Terminal {
 	t.Helper()
 	home := t.TempDir()
 	for _, sub := range []string{".config/iris", ".local/share/iris", ".cache"} {
 		if err := os.MkdirAll(filepath.Join(home, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if extraRC != "" {
+		if err := os.WriteFile(filepath.Join(home, ".zshrc.extra"), []byte(extraRC), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -46,7 +51,7 @@ func startWithHistory(t *testing.T, prefix string) *tuitest.Terminal {
 // position does not cover is left on screen.
 func TestBoxStaysWholeWhenTheCommandWraps(t *testing.T) {
 	prefix := "echo " + strings.Repeat("z", 300) + " "
-	term := startWithHistory(t, prefix)
+	term := startWithHistory(t, prefix, "")
 
 	if err := term.Type(prefix[:40]); err != nil {
 		t.Fatal(err)
@@ -83,7 +88,14 @@ func TestBoxStaysWholeWhenTheCommandWraps(t *testing.T) {
 func TestHistoryPasteNavigation(t *testing.T) {
 	const prompt = "project main\n> "
 	t.Setenv("IRIS_TUI_PROMPT", prompt)
-	term := startWithHistory(t, "echo ")
+	// A shell plugin can delay the paste until after the menu would normally draw.
+	term := startWithHistory(t, "echo ", `
+_slow_paste() {
+  sleep 0.05
+  zle .bracketed-paste
+}
+zle -N bracketed-paste _slow_paste
+`)
 	long := ": " + strings.Repeat("q", cols+20)
 	paste := "echo first\n  echo second\n" + long
 	for _, key := range []tuitest.Key{tuitest.Key("\x1b[200~" + paste + "\n\x1b[201~"), "\r"} {

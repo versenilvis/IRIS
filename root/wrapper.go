@@ -459,97 +459,65 @@ func runWrapper() {
 	// over the top of it.
 	var deferredDrawMu sync.Mutex
 	var deferredDrawTimer *time.Timer
-	var deferredDraw func()
 	var deferredDrawDeadline time.Time
-	var deferredEchoSeen bool
+	var echoWant, echoSeen []byte
+	var waitForLastLine bool
 
-	// drawAfterRepaint runs draw once the pty has been quiet for a moment,
-	// which is as close as iris gets to "the shell has finished repainting".
-	drawAfterRepaint := func(draw func()) {
+	drawAfterEcho := func(line string, draw func()) {
 		deferredDrawMu.Lock()
 		defer deferredDrawMu.Unlock()
-		deferredDraw = draw
-		deferredEchoSeen = false
-		deferredDrawDeadline = time.Now().Add(maxRepaintWait)
 		if deferredDrawTimer != nil {
 			deferredDrawTimer.Stop()
 		}
-		deferredDrawTimer = time.AfterFunc(repaintSettleDelay, func() {
+
+		// A paste widget can be silent before drawing a whole block over the menu.
+		// Only the last line can confirm that the shell reached the new cursor row.
+		lastBreak := strings.LastIndexByte(line, '\n')
+		waitForLastLine = lastBreak >= 0
+		echoWant = echoMarker(line[lastBreak+1:])
+		echoSeen = echoSeen[:0]
+		delay := repaintSettleDelay
+		if waitForLastLine {
+			delay = maxRepaintWait
+		}
+		deferredDrawDeadline = time.Now().Add(maxRepaintWait)
+		var timer *time.Timer
+		timer = time.AfterFunc(delay, func() {
 			deferredDrawMu.Lock()
-			run := deferredDraw
-			deferredDraw = nil
-			deferredDrawTimer = nil
-			deferredDrawMu.Unlock()
-			if run != nil {
-				run()
+			if deferredDrawTimer != timer {
+				deferredDrawMu.Unlock()
+				return
 			}
+			deferredDrawTimer = nil
+			echoWant = nil
+			deferredDrawMu.Unlock()
+			draw()
 		})
+		deferredDrawTimer = timer
 	}
 
-	// hastenDeferredDraw brings the pending draw forward once the shell has
-	// echoed the line back. A short window still follows, for the tail of the
-	// repaint, but nothing may extend it again -- that extending is what turned
-	// the wait into the frame rate.
-	hastenDeferredDraw := func() {
+	noteEcho := func(chunk []byte) {
 		deferredDrawMu.Lock()
 		defer deferredDrawMu.Unlock()
-		deferredEchoSeen = true
-		if deferredDrawTimer != nil {
-			deferredDrawTimer.Reset(echoSettleDelay)
-		}
-	}
-
-	// drawAfterEcho holds a draw until the shell has echoed back the tail of
-	// the line iris just told it to display. That is a fact about this specific
-	// repaint, so navigation stays at full rate however slowly the terminal
-	// drains -- unlike waiting for the pty to fall quiet, which never happens
-	// while a key is held.
-	var echoMu sync.Mutex
-	var echoWant []byte
-	var echoSeen []byte
-
-	drawAfterEcho := func(want []byte, draw func()) {
-		echoMu.Lock()
-		echoWant = want
-		echoSeen = echoSeen[:0]
-		echoMu.Unlock()
-		// the timer stays armed as a backstop, in case the echo never arrives
-		// in a form iris recognises
-		drawAfterRepaint(draw)
-	}
-
-	// noteEcho feeds shell output to the pending draw's marker.
-	noteEcho := func(chunk []byte) {
-		echoMu.Lock()
-		if echoWant == nil {
-			echoMu.Unlock()
+		if deferredDrawTimer == nil || echoWant == nil {
 			return
 		}
-		echoSeen = append(echoSeen, []byte(ansi.Strip(string(chunk)))...)
-		if keep := len(echoWant) * 8; len(echoSeen) > keep {
+		echoSeen = append(echoSeen, ansi.Strip(string(chunk))...)
+		if bytes.Contains(echoSeen, echoWant) {
+			echoWant = nil
+			deferredDrawTimer.Reset(echoSettleDelay)
+		} else if keep := len(echoWant); len(echoSeen) > keep {
 			echoSeen = append(echoSeen[:0], echoSeen[len(echoSeen)-keep:]...)
 		}
-		if !bytes.Contains(echoSeen, echoWant) {
-			echoMu.Unlock()
-			return
-		}
-		echoWant = nil
-		echoSeen = echoSeen[:0]
-		echoMu.Unlock()
-		hastenDeferredDraw()
 	}
 
-	// postponeDeferredDraw pushes the pending draw back while the shell is
-	// still writing, so the box lands after the last of the repaint.
 	postponeDeferredDraw := func() {
 		deferredDrawMu.Lock()
 		defer deferredDrawMu.Unlock()
-		// never past the deadline: a command that keeps writing must not hold
-		// the menu back indefinitely
-		if deferredEchoSeen {
+		if deferredDrawTimer == nil || waitForLastLine || echoWant == nil {
 			return
 		}
-		if deferredDrawTimer != nil && time.Now().Add(repaintSettleDelay).Before(deferredDrawDeadline) {
+		if time.Now().Add(repaintSettleDelay).Before(deferredDrawDeadline) {
 			deferredDrawTimer.Reset(repaintSettleDelay)
 		}
 	}
@@ -615,10 +583,9 @@ func runWrapper() {
 			if strings.Contains(bufCopy, "\n") {
 				writeStdout([]byte(overlay.Clear()))
 			}
-			_, _ = ptmx.Write(toWrite)
 			overlay.SetScreenLine(bufCopy)
-			// A wrapped selection can overwrite the box until the shell finishes repainting.
-			drawAfterEcho(echoMarker(bufCopy), draw)
+			drawAfterEcho(bufCopy, draw)
+			_, _ = ptmx.Write(toWrite)
 		} else {
 			draw()
 		}
@@ -1708,8 +1675,8 @@ func runWrapper() {
 									sb.WriteString(overlay.Render())
 									writeStdout([]byte(sb.String()))
 								}
+								drawAfterEcho(typedQuery, draw)
 								_, _ = ptmx.Write(replace)
-								drawAfterEcho(echoMarker(typedQuery), draw)
 								continue
 							}
 							if overlay.IsVisible() || historyPreviewOnly.Load() {
@@ -1723,16 +1690,13 @@ func runWrapper() {
 								}
 								renderMu.Unlock()
 								deferredDrawMu.Lock()
-								deferredDraw = nil
+								echoWant = nil
 								if deferredDrawTimer != nil {
 									deferredDrawTimer.Stop()
 									deferredDrawTimer = nil
 								}
 								deferredDrawMu.Unlock()
-								echoMu.Lock()
-								echoWant = nil
-								echoSeen = echoSeen[:0]
-								echoMu.Unlock()
+
 								writeStdout([]byte(overlay.ClearAndDisable()))
 								disableGhostText.Store(true)
 								continue
