@@ -47,7 +47,7 @@ func TestHistoryRecordsOnlyCommands(t *testing.T) {
 			if err = term.WaitFor(func(s tuitest.Screen) bool { col, _, _ := s.Cursor(); return col == 2 }, time.Second); err != nil {
 				t.Fatal(err)
 			}
-			const literal = `echo "chào Việt Nam $IRIS_TEST_VALUE"; false`
+			const literal = `echo "chào thế giới $IRIS_TEST_VALUE"; false`
 			send(literal + "\r")
 			waitFor(literal)
 			var leaks int
