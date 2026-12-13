@@ -15,7 +15,14 @@ type commandEvent struct {
 }
 
 func (e commandEvent) completed() bool {
-	return e.end >= e.start && e.code >= 0 && e.code != 128+int(syscall.SIGINT) && e.code != 128+int(syscall.SIGTSTP) && e.code != 128+int(syscall.SIGSTOP)
+	if e.end < e.start || e.code < 0 {
+		return false
+	}
+	switch syscall.Signal(e.code - 128) {
+	case syscall.SIGINT, syscall.SIGTSTP, syscall.SIGSTOP:
+		return false
+	}
+	return true
 }
 
 type workflow struct {

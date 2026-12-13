@@ -97,6 +97,9 @@ func (s *predictionSnapshot) choose(query, shellName string) string {
 			list = list[:1]
 		}
 		for _, c := range list {
+			if c.Cmd == "fg" || c.Cmd == "bg" || strings.HasPrefix(c.Cmd, "fg ") || strings.HasPrefix(c.Cmd, "bg ") {
+				continue
+			}
 			if len(c.Cmd) > 100 || len(c.Cmd) <= len(query) || strings.ContainsAny(c.Cmd, "\r\n\t") || !strings.EqualFold(c.Cmd[:len(query)], query) {
 				continue
 			}
