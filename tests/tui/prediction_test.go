@@ -45,13 +45,7 @@ func TestPredictionShowsHintAndExpandsOnRightArrow(t *testing.T) {
 	if err := term.Type("just "); err != nil {
 		t.Fatal(err)
 	}
-	if err := term.WaitStable(2 * time.Second); err != nil {
-		t.Fatal(err)
-	}
-
-	if got := screen(term); !strings.Contains(got, integration.PredictionSymbol) || !strings.Contains(got, "just reload") {
-		t.Fatalf("expected prediction hint with %q and 'just reload', got screen:\n%s", integration.PredictionSymbol, got)
-	}
+	waitForPrediction(t, term, "just reload")
 
 	if err := term.SendKeys("\x1b[C"); err != nil {
 		t.Fatal(err)
@@ -133,7 +127,9 @@ func TestSeparatePredictionBindings(t *testing.T) {
 				if err := term.WaitForText("Accept", 3*time.Second); err != nil {
 					t.Fatalf("missing menu: %s", screen(term))
 				}
-				if err := term.WaitStable(time.Second); err != nil {
+				if key != "disabled" {
+					waitForPrediction(t, term, "just reload")
+				} else if err := term.WaitStable(time.Second); err != nil {
 					t.Fatal(err)
 				}
 				line := promptLine(t, term)
@@ -215,14 +211,7 @@ func TestTabIgnoresPredictionWhenNoMenuSelection(t *testing.T) {
 	if err := term.Type("custom_deploy "); err != nil {
 		t.Fatal(err)
 	}
-	if err := term.WaitStable(2 * time.Second); err != nil {
-		t.Fatal(err)
-	}
-
-	// prediction hint must be visible with no menu
-	if got := screen(term); !strings.Contains(got, "custom_deploy --prod") {
-		t.Fatalf("expected prediction 'custom_deploy --prod' on screen, got:\n%s", got)
-	}
+	waitForPrediction(t, term, "custom_deploy --prod")
 
 	// tab must not expand the prediction when no menu selection exists
 	if err := term.SendKeys("\t"); err != nil {

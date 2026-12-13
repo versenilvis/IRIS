@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Gaurav-Gosain/tuitest"
 	"github.com/versenilvis/iris/integration"
 	"github.com/versenilvis/iris/internal/ctxcheck"
 	"github.com/versenilvis/iris/internal/scoring"
@@ -15,6 +16,13 @@ import (
 )
 
 var testShells = []string{"zsh", "bash", "fish"}
+
+func waitForPrediction(t *testing.T, term *tuitest.Terminal, command string) {
+	t.Helper()
+	if err := term.WaitForText(integration.PredictionSymbol+" "+command, 2*time.Second); err != nil {
+		t.Fatalf("waiting for prediction %q: %v\n%s", command, err, screen(term))
+	}
+}
 
 // Case 1: Repo A has justfile with reload, cd to Repo B without justfile -> no ghost
 func TestScopePrediction_RepoWithoutJustfile_NoGhost(t *testing.T) {
@@ -85,12 +93,7 @@ func TestScopePrediction_RepoWithRecipe_GhostAppears(t *testing.T) {
 			if err := term.Type("just "); err != nil {
 				t.Fatal(err)
 			}
-			if err := term.WaitStable(2 * time.Second); err != nil {
-				t.Fatal(err)
-			}
-			if got := screen(term); !strings.Contains(got, integration.PredictionSymbol) || !strings.Contains(got, "just test") {
-				t.Fatalf("expected ghost text for 'just test' in repoB, got:\n%s", got)
-			}
+			waitForPrediction(t, term, "just test")
 
 			if err := term.SendKeys("\x1b[C"); err != nil {
 				t.Fatal(err)
@@ -143,9 +146,7 @@ func TestScopePrediction_ProjectSubdirSharing_NoParentLeak(t *testing.T) {
 				if err := termRepo.Type("mycustomtool "); err != nil {
 					t.Fatal(err)
 				}
-				if err := termRepo.WaitForText(integration.PredictionSymbol+" mycustomtool run", 2*time.Second); err != nil {
-					t.Fatalf("waiting for mycustomtool run prediction: %v\n%s", err, screen(termRepo))
-				}
+				waitForPrediction(t, termRepo, "mycustomtool run")
 			})
 
 			t.Run("backend_subdir", func(t *testing.T) {
@@ -153,17 +154,13 @@ func TestScopePrediction_ProjectSubdirSharing_NoParentLeak(t *testing.T) {
 				if err := termBackend.Type("projectapp "); err != nil {
 					t.Fatal(err)
 				}
-				if err := termBackend.WaitForText(integration.PredictionSymbol+" projectapp start", 2*time.Second); err != nil {
-					t.Fatalf("waiting for projectapp start prediction: %v\n%s", err, screen(termBackend))
-				}
+				waitForPrediction(t, termBackend, "projectapp start")
 			})
 
 			t.Run("parent_dir", func(t *testing.T) {
 				termParent := startInDirShell(t, home, parent, sh, "IRIS_CORE_MODE=history")
 				// Prove preload finished before checking that project commands are absent.
-				if err := termParent.WaitForText(integration.PredictionSymbol+" echo parent", 2*time.Second); err != nil {
-					t.Fatalf("waiting for parent prediction: %v\n%s", err, screen(termParent))
-				}
+				waitForPrediction(t, termParent, "echo parent")
 				if err := termParent.Type("mycustomtool "); err != nil {
 					t.Fatal(err)
 				}
@@ -205,21 +202,22 @@ func TestScopePrediction_DeletedRecipe_GhostDisappears(t *testing.T) {
 			if err := term.Type("just "); err != nil {
 				t.Fatal(err)
 			}
-			_ = term.WaitStable(2 * time.Second)
-			if got := screen(term); !strings.Contains(got, "just reload") {
-				t.Fatalf("expected ghost text before deletion, got:\n%s", got)
-			}
+			waitForPrediction(t, term, "just reload")
 
 			// delete recipe from justfile and invalidate cache
 			_ = os.WriteFile(justfilePath, []byte("build:\n\techo build\n"), 0o644)
 			ctxcheck.InvalidateCache()
 
 			_ = term.SendKeys("\x15") // ctrl+u
-			_ = term.WaitStable(1 * time.Second)
+			if err := term.WaitStable(1 * time.Second); err != nil {
+				t.Fatal(err)
+			}
 			if err := term.Type("just "); err != nil {
 				t.Fatal(err)
 			}
-			_ = term.WaitStable(2 * time.Second)
+			if err := term.WaitStable(2 * time.Second); err != nil {
+				t.Fatal(err)
+			}
 			if got := screen(term); strings.Contains(got, "just reload") {
 				t.Fatalf("expected ghost text to disappear after recipe deletion, got:\n%s", got)
 			}
@@ -258,21 +256,22 @@ func TestScopePrediction_CdDestination_ValidAndInvalid(t *testing.T) {
 			if err := term.Type(prefix); err != nil {
 				t.Fatal(err)
 			}
-			_ = term.WaitStable(2 * time.Second)
-			if got := screen(term); !strings.Contains(got, cdCmd) {
-				t.Fatalf("expected ghost text for valid cd destination, got:\n%s", got)
-			}
+			waitForPrediction(t, term, cdCmd)
 
 			// remove target directory
 			_ = os.RemoveAll(targetDir)
 			ctxcheck.InvalidateCache()
 
 			_ = term.SendKeys("\x15") // ctrl+u
-			_ = term.WaitStable(1 * time.Second)
+			if err := term.WaitStable(1 * time.Second); err != nil {
+				t.Fatal(err)
+			}
 			if err := term.Type(prefix); err != nil {
 				t.Fatal(err)
 			}
-			_ = term.WaitStable(2 * time.Second)
+			if err := term.WaitStable(2 * time.Second); err != nil {
+				t.Fatal(err)
+			}
 			if got := screen(term); strings.Contains(got, cdCmd) {
 				t.Fatalf("expected no ghost text for deleted cd destination, got:\n%s", got)
 			}
@@ -308,10 +307,7 @@ func TestScopePrediction_CompoundCd_Tier4Only(t *testing.T) {
 				if err := termA.Type("cd sub"); err != nil {
 					t.Fatal(err)
 				}
-				_ = termA.WaitStable(2 * time.Second)
-				if got := screen(termA); !strings.Contains(got, compound) {
-					t.Fatalf("expected compound cd command at Tier 4 in dirA, got:\n%s", got)
-				}
+				waitForPrediction(t, termA, compound)
 			})
 
 			t.Run("dirB", func(t *testing.T) {
@@ -319,7 +315,9 @@ func TestScopePrediction_CompoundCd_Tier4Only(t *testing.T) {
 				if err := termB.Type("cd sub"); err != nil {
 					t.Fatal(err)
 				}
-				_ = termB.WaitStable(2 * time.Second)
+				if err := termB.WaitStable(2 * time.Second); err != nil {
+					t.Fatal(err)
+				}
 				if got := screen(termB); strings.Contains(got, compound) {
 					t.Fatalf("expected compound cd command to be blocked at Tier 0 in dirB, got:\n%s", got)
 				}
@@ -348,7 +346,9 @@ func TestScopePrediction_EmptyQuerySequence_Filtered(t *testing.T) {
 
 				termB := startInDirShell(t, homeB, repoB, sh, "IRIS_CORE_MODE=history")
 				_ = termB.Type("echo ready\n")
-				_ = termB.WaitStable(2 * time.Second)
+				if err := termB.WaitStable(2 * time.Second); err != nil {
+					t.Fatal(err)
+				}
 				if got := screen(termB); strings.Contains(got, "just reload") {
 					t.Fatalf("expected empty-query sequence 'just reload' blocked in repoB, got:\n%s", got)
 				}
@@ -370,10 +370,7 @@ func TestScopePrediction_EmptyQuerySequence_Filtered(t *testing.T) {
 
 				termA := startInDirShell(t, homeA, repoA, sh, "IRIS_CORE_MODE=history")
 				_ = termA.Type("echo ready\n")
-				_ = termA.WaitStable(2 * time.Second)
-				if got := screen(termA); !strings.Contains(got, "just reload") {
-					t.Fatalf("expected empty-query sequence 'just reload' shown in repoA, got:\n%s", got)
-				}
+				waitForPrediction(t, termA, "just reload")
 			})
 		})
 	}
@@ -434,19 +431,20 @@ func TestScopePrediction_Timeout_ReturnsWithinDeadline(t *testing.T) {
 			if err := term.Type("just b"); err != nil {
 				t.Fatal(err)
 			}
-			if err := term.WaitStable(2 * time.Second); err != nil {
+			if err := term.WaitForText("just build", 2*time.Second); err != nil {
 				t.Fatal(err)
-			}
-			if got := screen(term); !strings.Contains(got, "just build") {
-				t.Fatalf("expected Tier 4 ghost in slow dir, got:\n%s", got)
 			}
 
 			_ = term.SendKeys("\x15") // ctrl+u
-			_ = term.WaitStable(1 * time.Second)
+			if err := term.WaitStable(1 * time.Second); err != nil {
+				t.Fatal(err)
+			}
 			if err := term.Type("just f"); err != nil {
 				t.Fatal(err)
 			}
-			_ = term.WaitStable(2 * time.Second)
+			if err := term.WaitStable(2 * time.Second); err != nil {
+				t.Fatal(err)
+			}
 			if got := screen(term); strings.Contains(got, "just foreign") {
 				t.Fatalf("expected Tier 0 ghost blocked in slow dir, got:\n%s", got)
 			}
@@ -493,7 +491,9 @@ func TestScopePrediction_ScopeGate_Threshold3(t *testing.T) {
 				if typeErr := termB.Type("customrunner "); typeErr != nil {
 					t.Fatal(typeErr)
 				}
-				_ = termB.WaitStable(2 * time.Second)
+				if waitErr := termB.WaitStable(2 * time.Second); waitErr != nil {
+					t.Fatal(waitErr)
+				}
 				if got := screen(termB); strings.Contains(got, freeCmd) {
 					t.Fatalf("expected no ghost for 1-scope command in projB, got:\n%s", got)
 				}
@@ -514,10 +514,7 @@ func TestScopePrediction_ScopeGate_Threshold3(t *testing.T) {
 				if typeErr := termD.Type("customrunner "); typeErr != nil {
 					t.Fatal(typeErr)
 				}
-				_ = termD.WaitStable(2 * time.Second)
-				if got := screen(termD); !strings.Contains(got, freeCmd) {
-					t.Fatalf("expected ghost for 3-scope command in projD, got:\n%s", got)
-				}
+				waitForPrediction(t, termD, freeCmd)
 			})
 
 			// part 3: command in 3 non-project directories (tests COALESCE(project_id, cwd))
@@ -546,10 +543,7 @@ func TestScopePrediction_ScopeGate_Threshold3(t *testing.T) {
 				if typeErr := termDir4.Type("dirtool "); typeErr != nil {
 					t.Fatal(typeErr)
 				}
-				_ = termDir4.WaitStable(2 * time.Second)
-				if got := screen(termDir4); !strings.Contains(got, standaloneCmd) {
-					t.Fatalf("expected ghost for standalone command with 3 cwd scopes, got:\n%s", got)
-				}
+				waitForPrediction(t, termDir4, standaloneCmd)
 			})
 		})
 	}
