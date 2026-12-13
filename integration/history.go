@@ -87,7 +87,7 @@ func (p *PendingCommand) Finish(code int) {
 	}()
 }
 
-func StartCommand(cmd string, run *scoring.Execution) *PendingCommand {
+func StartCommand(cmd string, run func() scoring.Execution) *PendingCommand {
 	if strings.TrimSpace(cmd) == "" {
 		return nil
 	}
@@ -119,7 +119,7 @@ func StartCommand(cmd string, run *scoring.Execution) *PendingCommand {
 	return pending
 }
 
-func (p *PendingCommand) persist(entry scoring.HistoryEntry, run *scoring.Execution) {
+func (p *PendingCommand) persist(entry scoring.HistoryEntry, run func() scoring.Execution) {
 	// SQLite can stay in its busy handler after a context deadline. Let a
 	// contended write finish without holding Enter behind another terminal.
 
@@ -129,7 +129,7 @@ func (p *PendingCommand) persist(entry scoring.HistoryEntry, run *scoring.Execut
 		defer cancel()
 		var err error
 		if run != nil {
-			p.id, err = p.store.StartExecution(ctx, entry, *run)
+			p.id, err = p.store.StartExecution(ctx, entry, run())
 		} else {
 			err = p.store.RecordHistory(ctx, entry.Cmd)
 		}

@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
+
 	"errors"
 	"fmt"
 	"io"
@@ -931,7 +931,7 @@ func runWrapper() {
 		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		scanner.Split(nullTokenSplit)
 
-		session := rand.Text()
+		session := newPredictionSession()
 		var pending *integration.PendingCommand
 		var startCWD string
 		for scanner.Scan() {
@@ -988,7 +988,8 @@ func runWrapper() {
 				bufferMu.Unlock()
 				if cmd != "" {
 					startCWD = spec.GetCWD()
-					pending = integration.StartCommand(cmd, &scoring.Execution{Session: session, Pane: session, CWD: startCWD, Project: workspace.DetectProjectIDCached(startCWD)})
+					cwd := startCWD
+					pending = integration.StartCommand(cmd, func() scoring.Execution { return session.execution(cwd) })
 				}
 				writeStdout([]byte(overlay.ClearAndDisable()))
 				SetCurrentAISuggestion(nil)
