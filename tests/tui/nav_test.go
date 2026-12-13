@@ -11,14 +11,6 @@ import (
 	"github.com/Gaurav-Gosain/tuitest"
 )
 
-// TestNavigatingOntoALongEntryKeepsTheBoxWhole walks the history menu with the
-// arrow keys across entries of very different lengths. Selecting one rewrites
-// the shell's line, so the input jumps between one row and several and the box
-// moves with the cursor.
-// TestBoxHoldsItsColumnWhileNavigating walks the list and checks the box does
-// not slide sideways. Each step rewrites the shell's line to the selected
-// entry, and entries differ in length, so a box that follows the cursor jumps
-// to a new column under the entry the user is trying to read.
 func startInFish(t *testing.T, home string, extraEnv ...string) *tuitest.Terminal {
 	t.Helper()
 	if _, err := exec.LookPath("fish"); err != nil {
