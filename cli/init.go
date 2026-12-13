@@ -82,7 +82,7 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
   }
 
   _iris_preexec() {
-    print -u $IRIS_FD -N -r -- "IRIS_CMD_START" 2>/dev/null
+    print -u $IRIS_FD -N -r -- "IRIS_CMD_START:$1" 2>/dev/null
   }
 
   _iris_send_shell
@@ -185,8 +185,13 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
     fi
   }
 
+  _iris_ready=0
   _iris_bash_cmd_start() {
     _iris_ensure_precmd
+    # DEBUG also fires for prompt hooks and each part of a compound command.
+    (( _iris_ready )) || return 0
+    _iris_ready=0
+    [[ $BASH_COMMAND == _iris_precmd || $BASH_COMMAND == _iris_save_exit ]] && return 0
     printf 'IRIS_CMD_START\0' >&$IRIS_FD 2>/dev/null
   }
 
@@ -203,6 +208,7 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
     _iris_send_shell
     printf 'IRIS_CWD:%%s\0' "$PWD" >&$IRIS_FD 2>/dev/null
     _iris_send_aliases
+    _iris_ready=1
     printf 'IRIS_CMD_STOP:%%d\0' "$iris_exit_code" >&$IRIS_FD 2>/dev/null
   }
 
@@ -284,7 +290,7 @@ if set -q IRIS_PID; and set -q IRIS_FD
         end
     end
     function _iris_fish_preexec --on-event fish_preexec
-        printf "IRIS_CMD_START\x00" >&$IRIS_FD 2>/dev/null
+        printf "IRIS_CMD_START:%%s\x00" "$argv[1]" >&$IRIS_FD 2>/dev/null
     end
     printf "IRIS_SHELL:fish:%%s\x00" "$fish_pid" >&$IRIS_FD 2>/dev/null
 end

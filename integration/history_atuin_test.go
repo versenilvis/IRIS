@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/versenilvis/iris/internal/config"
+	"github.com/versenilvis/iris/internal/scoring"
 )
 
 func TestSearchHistory_AtuinSourceMapping(t *testing.T) {
@@ -29,7 +30,7 @@ func TestSearchHistory_AtuinSourceMapping(t *testing.T) {
 
 	sessionHistoryMu.Lock()
 	origSessionHistory := sessionHistory
-	sessionHistory = []historyEntry{{"npm run build", 100}, {"ls -l", 300}}
+	sessionHistory = []scoring.HistoryEntry{{Cmd: "npm run build", RanAtNS: 100e9}, {Cmd: "ls -l", RanAtNS: 300e9}}
 	sessionHistoryMu.Unlock()
 
 	mu.Lock()

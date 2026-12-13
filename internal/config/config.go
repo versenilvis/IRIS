@@ -67,7 +67,7 @@ type CoreConfig struct {
 	ExpandAlias bool   `toml:"expand-alias"`
 	AutoExecute bool   `toml:"auto-execute"`
 	AutoClose   bool   `toml:"auto-close"`
-	// 0 = shell history, 1 = atuin only, 2 = atuin + shell
+	// 0 = IRIS history, 1 = atuin only, 2 = atuin + IRIS
 	Atuin             int    `toml:"atuin-history"`
 	AtuinDBPath       string `toml:"atuin-db-path"`
 	CobraProbeEnabled bool   `toml:"cobra-probe-enabled"`

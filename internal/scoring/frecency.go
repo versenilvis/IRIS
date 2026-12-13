@@ -100,6 +100,22 @@ CREATE TABLE IF NOT EXISTS history_entries (
 
 CREATE INDEX IF NOT EXISTS idx_history_cwd_cmd ON history_entries(cwd, cmd);
 
+CREATE TABLE IF NOT EXISTS history_events (
+    id INTEGER PRIMARY KEY,
+    cmd TEXT NOT NULL,
+    ran_at_ns INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS shell_offsets (
+    path TEXT NOT NULL,
+    shell TEXT NOT NULL,
+    file_id TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    modified INTEGER NOT NULL,
+    tail BLOB NOT NULL,
+    PRIMARY KEY(path, shell)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS command_transitions (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     prev_skeleton TEXT NOT NULL,
@@ -112,8 +128,10 @@ CREATE TABLE IF NOT EXISTS command_transitions (
 
 CREATE INDEX IF NOT EXISTS idx_transitions_prev_cwd ON command_transitions(prev_skeleton, cwd);
 `
-	_, err := f.db.ExecContext(ctxTimeout, schema)
-	return err
+	if _, err := f.db.ExecContext(ctxTimeout, schema); err != nil {
+		return err
+	}
+	return f.initHistory(ctxTimeout)
 }
 
 func (f *FrecencyStore) Record(ctx context.Context, cmd, cwd string, exitCode int) error {
@@ -507,7 +525,7 @@ func GetFrecencyStore() (*FrecencyStore, error) {
 func CloseGlobalFrecencyStore() {
 	globalFrecencyMu.Lock()
 	defer globalFrecencyMu.Unlock()
-	
+
 	if globalFrecencyStore != nil {
 		_ = globalFrecencyStore.Close()
 		globalFrecencyStore = nil
