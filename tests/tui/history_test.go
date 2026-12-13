@@ -87,7 +87,8 @@ func TestInterruptedExecutionStatus(t *testing.T) {
 					var status sql.NullInt64
 					err = db.QueryRowContext(t.Context(), "SELECT exit_code FROM history_events WHERE cmd=? AND session_id IS NOT NULL", tc.cmd).Scan(&status)
 					if err == nil && status.Valid {
-						if int(status.Int64) != tc.code && !(sh == "fish" && tc.key == "\x1a" && status.Int64 == -1) {
+						suspended := sh == "fish" && tc.key == "\x1a" && status.Int64 == -1
+						if int(status.Int64) != tc.code && !suspended {
 							t.Fatalf("%s status %d", tc.cmd, status.Int64)
 						}
 						break

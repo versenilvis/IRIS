@@ -143,4 +143,3 @@ func lookupIcon(key string) string {
 	}
 	return "❯"
 }
-

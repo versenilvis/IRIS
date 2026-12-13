@@ -159,5 +159,3 @@ func TestMenuOnlyHidden(t *testing.T) {
 		})
 	}
 }
-
-
