@@ -294,7 +294,7 @@ func loadHistory(ctx context.Context, path, name string, recent bool) ([]scoring
 }
 
 func importShell(ctx context.Context, path, name string) ([]scoring.HistoryEntry, error) {
-	if shellPosition.info == nil {
+	if shellPosition.info == nil && historyCache == nil {
 		shellPosition.ShellOffset = historyStore.ShellOffset(ctx, path, name)
 	}
 	entries, next, err := shellDelta(path, name, shellPosition)
@@ -302,17 +302,15 @@ func importShell(ctx context.Context, path, name string) ([]scoring.HistoryEntry
 		return nil, err
 	}
 	if historyCache != nil {
-		entries = slices.DeleteFunc(entries, func(e scoring.HistoryEntry) bool { return sourceMapCache[e.Cmd] != "" })
+		entries = slices.DeleteFunc(entries, func(e scoring.HistoryEntry) bool { return sourceMapCache[e.Cmd] == "session" })
 	}
-	if err = historyStore.ImportHistory(ctx, entries); err != nil {
-		return entries, err
-	}
-	// Avoid a second SQLite commit on every local command.
+	var checkpoint *scoring.ShellOffset
 	changed := next.Size != shellPosition.Size || next.Modified != shellPosition.Modified || next.FileID != shellPosition.FileID
 	if next.info != nil && changed && (len(entries) > 0 || shellPosition.info == nil) {
-		if saveErr := historyStore.SaveShellOffset(ctx, path, name, next.ShellOffset); saveErr != nil {
-			logger.Warnf("Cannot save history offset: %v", saveErr)
-		}
+		checkpoint = &next.ShellOffset
+	}
+	if err = historyStore.ImportShellHistory(ctx, entries, path, name, checkpoint); err != nil {
+		return entries, err
 	}
 	shellPosition = next
 	importPending = false
@@ -444,9 +442,8 @@ func SearchHistory(query string, aliases map[string]string) ([]HistResult, error
 	}
 	if historyStore != nil && !atuinOnly && historyCache != nil {
 		if atuinMode == 0 && importPending {
-			_, err := importShell(ctx, histFile, shellName)
-			if err != nil {
-				historyCache = nil
+			if _, err := importShell(ctx, histFile, shellName); err == nil {
+				changed = true
 			}
 		}
 		if changed || query == "" || time.Now().After(nextVersionCheck) {

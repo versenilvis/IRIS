@@ -284,7 +284,13 @@ func TestHistoryWhileAnotherTerminalHoldsWriteLock(t *testing.T) {
 	if _, err = tx.ExecContext(t.Context(), "INSERT INTO history_events(cmd,ran_at_ns) VALUES ('other',1)"); err != nil {
 		t.Fatal(err)
 	}
+	if err = os.WriteFile(filepath.Join(dir, "file"), []byte("echo from shell\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	started := time.Now()
+	if _, err = SearchHistory("", nil); err != nil {
+		t.Fatal(err)
+	}
 	RecordSessionCommand("echo pending")
 	got, err := SearchHistory("", nil)
 	if err != nil || len(got) == 0 || got[0].Cmd != "echo pending" {
@@ -298,14 +304,18 @@ func TestHistoryWhileAnotherTerminalHoldsWriteLock(t *testing.T) {
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		entries, err := store.History(t.Context())
-		if err == nil && len(entries) == 1 && entries[0].Cmd == "echo pending" {
+		entries, readErr := store.History(t.Context())
+		if readErr == nil && len(entries) == 1 && entries[0].Cmd == "echo pending" {
 			break
 		}
-		if err != nil || time.Now().After(deadline) {
-			t.Fatalf("write did not finish: %v, %v", entries, err)
+		if readErr != nil || time.Now().After(deadline) {
+			t.Fatalf("write did not finish: %v, %v", entries, readErr)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+	got, err = SearchHistory("", nil)
+	if err != nil || len(got) != 2 || got[1].Cmd != "echo from shell" {
+		t.Fatalf("import was not retried: %v %v", got, err)
 	}
 }
 

@@ -60,10 +60,27 @@ func (f *FrecencyStore) RecordHistory(ctx context.Context, cmd string) error {
 }
 
 func (f *FrecencyStore) ImportHistory(ctx context.Context, entries []HistoryEntry) error {
-	if len(entries) == 0 {
+	return f.ImportShellHistory(ctx, entries, "", "", nil)
+}
+
+func (f *FrecencyStore) ImportShellHistory(ctx context.Context, entries []HistoryEntry, path, shell string, off *ShellOffset) error {
+	if len(entries) == 0 && off == nil {
 		return nil
 	}
-	tx, err := f.db.BeginTx(ctx, nil)
+	// Import runs on the interactive search path. Retry on the next search
+	// instead of waiting behind a writer in SQLite's busy handler.
+	wait, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+	conn, err := f.db.Conn(wait)
+	cancel()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, "PRAGMA busy_timeout = 0"); err != nil {
+		return err
+	}
+	defer func() { _, _ = conn.ExecContext(context.Background(), "PRAGMA busy_timeout = 5000") }()
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -92,6 +109,12 @@ SELECT cmd,ts FROM incoming AS i WHERE NOT EXISTS (SELECT 1 FROM history_latest 
 			return err
 		}
 		args = args[:0]
+	}
+	if off != nil {
+		_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO shell_offsets(path,shell,file_id,size,modified,tail) VALUES (?,?,?,?,?,?)`, path, shell, off.FileID, off.Size, off.Modified, off.Tail)
+		if err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -157,9 +180,4 @@ func (f *FrecencyStore) ShellOffset(ctx context.Context, path, shell string) She
 		return ShellOffset{}
 	}
 	return off
-}
-
-func (f *FrecencyStore) SaveShellOffset(ctx context.Context, path, shell string, off ShellOffset) error {
-	_, err := f.db.ExecContext(ctx, `INSERT OR REPLACE INTO shell_offsets(path,shell,file_id,size,modified,tail) VALUES (?,?,?,?,?,?)`, path, shell, off.FileID, off.Size, off.Modified, off.Tail)
-	return err
 }
