@@ -203,16 +203,6 @@ func echoMarker(text string) []byte {
 func runWrapper() {
 	restoreStdoutTTY()
 	spec.LoadSessionVarsFromEnv()
-	go func() {
-		if hist, err := integration.SearchHistory("", nil); err == nil && len(hist) > 0 {
-			cmds := make([]string, len(hist))
-			for i, h := range hist {
-				cmds[i] = h.Cmd
-			}
-			spec.SeedHistoryVarCounts(cmds)
-		}
-	}()
-
 	var naiveBuffer string
 	var lastSubmittedCommand string
 	var pendingMultiline string
@@ -252,6 +242,21 @@ func runWrapper() {
 	}
 
 	shell.Init(shellName)
+	if store, storeErr := scoring.GetFrecencyStore(); storeErr == nil {
+		integration.SetHistoryStore(store)
+	} else {
+		logger.Warnf("Using shell history only: %v", storeErr)
+	}
+	go func() {
+		if hist, histErr := integration.SearchHistory("", nil); histErr == nil && len(hist) > 0 {
+			cmds := make([]string, len(hist))
+			for i, h := range hist {
+				cmds[i] = h.Cmd
+			}
+			spec.SeedHistoryVarCounts(cmds)
+		}
+	}()
+
 	adapter := shell.GetCurrent()
 
 	var activeShellMu sync.RWMutex

@@ -2,10 +2,14 @@ package integration
 
 import (
 	"testing"
+
 	"github.com/versenilvis/iris/internal/config"
 )
 
 func TestSearchHistory_AtuinSourceMapping(t *testing.T) {
+	original := config.Get()
+	t.Cleanup(func() { config.Init(original) })
+	t.Setenv("HISTFILE", t.TempDir()+"/history")
 	cfg := config.DefaultConfig()
 	cfg.Core.Atuin = 2
 	cfg.Core.AtuinDBPath = "/tmp/does-not-exist.db"

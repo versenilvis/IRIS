@@ -306,6 +306,15 @@ The directory must exist, since a path that points nowhere is almost always a ty
 
 State and history (`~/.local/share/iris`) are **not** affected, so profiles share the remembered mode and frecency ranking.
 
+### Command history
+
+IRIS stores submitted commands in `$XDG_DATA_HOME/iris/history.db` (by default `~/.local/share/iris/history.db`). Terminals and profiles share this history. Each command appears once in the menu, ordered by its most recent use. Typing a query prioritizes matching commands.
+
+On upgrade, IRIS uses the most recent recorded time for each command in its existing scoring data. It also imports missing commands from shell history. Commands without a recorded time follow dated commands in shell history order. Importing a command again leaves its position unchanged.
+
+> [!IMPORTANT]
+> Removing a command from your shell history leaves the IRIS copy intact. Commands submitted through IRIS may be saved even if your shell excludes them from its history.
+
 ### Sample `config.toml`
 
 ```toml
@@ -318,7 +327,7 @@ debug = false                  # verbose logging to iris.log (also: iris -d)
 expand-alias = true            # expand aliases on space and in suggestions
 auto-execute = false           # run suggestion immediately instead of inserting it
 auto-close = false             # automatically close brackets and quotes (conflicts with shell autopair plugins)
-atuin-history = 0              # 0 = shell history, 1 = atuin, 2 = both
+atuin-history = 0              # 0 = IRIS history, 1 = atuin, 2 = both
 atuin-db-path = ""             # path to atuin's history.db, empty = use default
 cobra-probe-enabled = true     # fall back to probing cobra binaries for completions
 spec-in-history = true         # include spec suggestions while in history mode

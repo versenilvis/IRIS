@@ -63,7 +63,7 @@ auto-execute = false
 # conflicts with shell autopair plugins (e.g. zsh-autopair, fish autopair), do not enable both
 auto-close = false
 
-# 0 = off, 1 = atuin history only, 2 = atuin history + default history
+# 0 = IRIS history, 1 = atuin history only, 2 = atuin history + IRIS history
 atuin-history = 0
 
 # custom atuin database path (leave empty for default)
