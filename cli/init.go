@@ -82,7 +82,7 @@ if [ -n "$IRIS_PID" ] && [ -n "$IRIS_FD" ]; then
   }
 
   _iris_preexec() {
-    print -u $IRIS_FD -N -r -- "IRIS_CMD_START" 2>/dev/null
+    print -u $IRIS_FD -N -r -- "IRIS_CMD_START:$1" 2>/dev/null
   }
 
   _iris_send_shell
@@ -290,7 +290,7 @@ if set -q IRIS_PID; and set -q IRIS_FD
         end
     end
     function _iris_fish_preexec --on-event fish_preexec
-        printf "IRIS_CMD_START\x00" >&$IRIS_FD 2>/dev/null
+        printf "IRIS_CMD_START:%%s\x00" "$argv[1]" >&$IRIS_FD 2>/dev/null
     end
     printf "IRIS_SHELL:fish:%%s\x00" "$fish_pid" >&$IRIS_FD 2>/dev/null
 end

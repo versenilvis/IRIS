@@ -23,7 +23,7 @@ if [[ -n "$IRIS_FD" ]]; then
   }
 
   _iris_preexec() {
-    print -u $IRIS_FD -N -r -- "IRIS_CMD_START" 2>/dev/null
+    print -u $IRIS_FD -N -r -- "IRIS_CMD_START:$1" 2>/dev/null
   }
 
   autoload -Uz add-zle-hook-widget

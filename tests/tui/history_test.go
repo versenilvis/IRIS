@@ -14,7 +14,7 @@ func TestHistoryRecordsOnlyCommands(t *testing.T) {
 	for _, sh := range []string{"bash", "zsh"} {
 		t.Run(sh, func(t *testing.T) {
 			home := t.TempDir()
-			term := startInShell(t, sh, home, "HISTFILE="+filepath.Join(home, "history"), "LANG=C.UTF-8")
+			term := startInShell(t, sh, home, "HISTFILE="+filepath.Join(home, "history"), "LANG=C.UTF-8", "IRIS_TEST_VALUE=IRIS_DUMMY_VALUE")
 			db, err := sql.Open("sqlite", filepath.Join(home, ".local/share/iris/history.db"))
 			if err != nil {
 				t.Fatal(err)
@@ -47,12 +47,13 @@ func TestHistoryRecordsOnlyCommands(t *testing.T) {
 			if err = term.WaitFor(func(s tuitest.Screen) bool { col, _, _ := s.Cursor(); return col == 2 }, time.Second); err != nil {
 				t.Fatal(err)
 			}
-			send("false\r")
-			waitFor("false")
+			const literal = `echo "chào Việt Nam $IRIS_TEST_VALUE"; false`
+			send(literal + "\r")
+			waitFor(literal)
 			var leaks int
 			err = db.QueryRowContext(t.Context(), `SELECT count(*) FROM (
     SELECT cmd FROM history_events UNION ALL SELECT cmd FROM history_entries
-   ) WHERE cmd LIKE '%IRIS_DUMMY_INPUT%'`).Scan(&leaks)
+   ) WHERE cmd LIKE '%IRIS_DUMMY_%'`).Scan(&leaks)
 			if err != nil || leaks != 0 {
 				t.Fatalf("hidden input persisted: %d, %v", leaks, err)
 			}

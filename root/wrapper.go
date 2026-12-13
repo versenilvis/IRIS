@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/creack/pty"
@@ -778,12 +779,17 @@ func runWrapper() {
 				continue
 			}
 
-			if query == "IRIS_CMD_START" {
+			reported, hasLine := strings.CutPrefix(query, "IRIS_CMD_START:")
+			if query == "IRIS_CMD_START" || hasLine {
 				shellExecuting.Store(true)
 				isCommandActive.Store(true)
 				bufferSynced.Store(true)
 				bufferMu.Lock()
 				cmd := submitted
+				// Prefer the original editor line, before alias and parameter expansion.
+				if hasLine && reported != "" && cmd != "" {
+					cmd = reported
+				}
 				submitted = ""
 				if cmd != "" {
 					confirmed = cmd
@@ -1813,7 +1819,7 @@ func runWrapper() {
 					switch b {
 					case 0x01: // ctrl+a: move to beginning of line
 						bufferMu.Lock()
-						cursorOffset = len(naiveBuffer)
+						cursorOffset = utf8.RuneCountInString(naiveBuffer)
 						if naiveBuffer != "" || overlay.IsVisible() {
 							shouldOverlayDraw = true
 						}
@@ -1886,7 +1892,7 @@ func runWrapper() {
 						userNavigated.Store(false)
 					default:
 						// track normal printable characters in the buffer for matching
-						if b >= 32 && b <= 126 {
+						if b >= 32 && b != 127 {
 							// expand alias on space, but only when typing manually (not pasting)
 							// and only if expand-alias configuration is enabled
 							bufferMu.Lock()
@@ -1911,20 +1917,13 @@ func runWrapper() {
 								continue
 							}
 							bufferMu.Lock()
-							if cursorOffset == 0 {
-								naiveBuffer += string(b)
-							} else {
-								if cursorOffset > len(naiveBuffer) {
-									cursorOffset = len(naiveBuffer)
-								}
-								pos := len(naiveBuffer) - cursorOffset
-								if pos >= 0 && pos <= len(naiveBuffer) {
-									naiveBuffer = naiveBuffer[:pos] + string(b) + naiveBuffer[pos:]
-								} else {
-									naiveBuffer += string(b)
-									cursorOffset = 0
-								}
+							pos := len(naiveBuffer)
+							for j := 0; j < cursorOffset && pos > 0; j++ {
+								_, size := utf8.DecodeLastRuneInString(naiveBuffer[:pos])
+								pos -= size
 							}
+							// Keep UTF-8 bytes intact even when a rune spans PTY reads.
+							naiveBuffer = naiveBuffer[:pos] + string(inputSlice[i:i+1]) + naiveBuffer[pos:]
 							bufferMu.Unlock()
 							shouldOverlayDraw = true
 							userNavigated.Store(false)
