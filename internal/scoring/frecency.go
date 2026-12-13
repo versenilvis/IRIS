@@ -533,20 +533,6 @@ ORDER BY total_count DESC
 	return nil, false
 }
 
-func (f *FrecencyStore) GetLatestHistoryEntry(ctx context.Context) (string, string) {
-	if f == nil {
-		return "", ""
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var cmd, cwd string
-	row := f.db.QueryRowContext(ctx, "SELECT cmd, cwd FROM history_entries ORDER BY last_used DESC LIMIT 1")
-	if err := row.Scan(&cmd, &cwd); err == nil {
-		return cmd, cwd
-	}
-	return "", ""
-}
-
 type localRow struct {
 	cmd   string
 	cwd   string

@@ -11,6 +11,7 @@ import (
 	"github.com/versenilvis/iris/integration"
 	"github.com/versenilvis/iris/internal/ctxcheck"
 	"github.com/versenilvis/iris/internal/scoring"
+	"github.com/versenilvis/iris/internal/workspace"
 )
 
 var testShells = []string{"zsh", "bash", "fish"}
@@ -318,7 +319,6 @@ func TestScopePrediction_CompoundCd_Tier4Only(t *testing.T) {
 func TestScopePrediction_EmptyQuerySequence_Filtered(t *testing.T) {
 	for _, sh := range testShells {
 		t.Run(sh, func(t *testing.T) {
-			ctx := context.Background()
 
 			t.Run("repoB_blocked", func(t *testing.T) {
 				homeB := wordKeyHome(t)
@@ -330,7 +330,7 @@ func TestScopePrediction_EmptyQuerySequence_Filtered(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				_ = storeB.RecordSequence(ctx, "echo ready", "just reload", repoB, 0)
+				seedSequence(t, storeB, repoB)
 				_ = storeB.Close()
 
 				termB := startInDirShell(t, homeB, repoB, sh, "IRIS_CORE_MODE=history")
@@ -352,7 +352,7 @@ func TestScopePrediction_EmptyQuerySequence_Filtered(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				_ = storeA.RecordSequence(ctx, "echo ready", "just reload", repoA, 0)
+				seedSequence(t, storeA, repoA)
 				_ = storeA.Close()
 
 				termA := startInDirShell(t, homeA, repoA, sh, "IRIS_CORE_MODE=history")
@@ -539,5 +539,20 @@ func TestScopePrediction_ScopeGate_Threshold3(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func seedSequence(t *testing.T, store *scoring.FrecencyStore, cwd string) {
+	t.Helper()
+	for _, name := range []string{"one", "two"} {
+		for _, cmd := range []string{"echo ready", "just reload"} {
+			id, err := store.StartExecution(t.Context(), scoring.HistoryEntry{Cmd: cmd, RanAtNS: time.Now().UnixNano()}, scoring.Execution{Session: name, Pane: name, CWD: cwd, Project: workspace.DetectProjectIDCached(cwd)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = store.FinishExecution(t.Context(), id, 1, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

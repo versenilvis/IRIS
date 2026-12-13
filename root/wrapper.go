@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-
 	"errors"
 	"fmt"
 	"io"
@@ -41,22 +40,6 @@ var (
 	prevRecordedExitCode int
 	prevCmdMu            sync.Mutex
 )
-
-func getPrevCommand() string {
-	prevCmdMu.Lock()
-	defer prevCmdMu.Unlock()
-	if prevRecordedCommand == "" {
-		if store, err := scoring.GetFrecencyStore(); err == nil && store != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-			defer cancel()
-			if cmd, cwd := store.GetLatestHistoryEntry(ctx); cmd != "" {
-				prevRecordedCommand = cmd
-				prevCmdCwd = cwd
-			}
-		}
-	}
-	return prevRecordedCommand
-}
 
 func getPrevSkeleton() string {
 	prevCmdMu.Lock()
@@ -125,7 +108,7 @@ func logPredictionDebug(msg string) {
 	_, _ = fmt.Fprintf(f, "%s %s\n", tStr, msg)
 }
 
-func findPredictedCommand(query string) string {
+func (session predictionSession) findPredictedCommand(query string) string {
 	if !config.Get().Core.Prediction {
 		return ""
 	}
@@ -174,9 +157,11 @@ func findPredictedCommand(query string) string {
 
 	var chosen string
 
-	prev := getPrevCommand()
-	if prev != "" {
-		candidates := store.QuerySequenceCandidates(ctxTimeout, prev, prefix, cwd, pid)
+	{
+		candidates := store.PredictionSteps(ctxTimeout, session.execution(cwd))
+		if prefix == "" && !confident(candidates) {
+			candidates = nil
+		}
 		limit := min(len(candidates), 12)
 		for i := range limit {
 			c := candidates[i]
@@ -186,7 +171,7 @@ func findPredictedCommand(query string) string {
 			if strings.EqualFold(c.Cmd, prefix) {
 				continue
 			}
-			if scoring.IsNavCommand(c.Cmd) && strings.EqualFold(c.Cmd, prev) {
+			if !strings.HasPrefix(c.Cmd, prefix) {
 				continue
 			}
 			allowed, v, scopes := evalCandidate(c)
@@ -202,6 +187,9 @@ func findPredictedCommand(query string) string {
 
 	if chosen == "" {
 		candidates := store.QueryHistoryCandidates(ctxTimeout, prefix, cwd, pid)
+		if prefix == "" && !confident(candidates) {
+			return ""
+		}
 		limit := min(len(candidates), 12)
 		for i := range limit {
 			c := candidates[i]
@@ -239,6 +227,10 @@ func findPredictedCommand(query string) string {
 	}
 
 	return chosen
+}
+
+func confident(c []scoring.Candidate) bool {
+	return len(c) > 0 && c[0].Count >= 2 && (len(c) == 1 || c[0].Count > c[1].Count || c[1].Tier == 0)
 }
 
 func loadMode() string {
@@ -412,6 +404,7 @@ func runWrapper() {
 		shellName = detectShell()
 	}
 
+	session := newPredictionSession()
 	shell.Init(shellName)
 	if store, storeErr := scoring.GetFrecencyStore(); storeErr == nil {
 		integration.SetHistoryStore(store)
@@ -908,7 +901,9 @@ func runWrapper() {
 						disableGhostText.Store(false)
 					}
 					if config.Get().Core.Prediction {
-						renderOverlayFn.Load().(func())()
+						if render, ok := renderOverlayFn.Load().(func()); ok {
+							render()
+						}
 					}
 				}
 			}
@@ -931,7 +926,6 @@ func runWrapper() {
 		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		scanner.Split(nullTokenSplit)
 
-		session := newPredictionSession()
 		var pending *integration.PendingCommand
 		var startCWD string
 		for scanner.Scan() {
@@ -1263,7 +1257,7 @@ func runWrapper() {
 			// is not the same as nothing being typed.
 			if queryForSearch == "" && !overlay.IsVisible() {
 				if config.Get().Core.Prediction && !disableGhostText.Load() {
-					predicted := findPredictedCommand("")
+					predicted := session.findPredictedCommand("")
 					bufferMu.Lock()
 					if naiveBuffer == "" {
 						overlay.SetPrediction(predicted)
@@ -1298,7 +1292,7 @@ func runWrapper() {
 				if curr != "" && trimmedBuf != "" && strings.HasPrefix(strings.ToLower(curr), strings.ToLower(trimmedBuf)) && !strings.EqualFold(curr, trimmedBuf) {
 					// retain active prediction while user types matching prefix
 				} else {
-					predicted := findPredictedCommand(bufCopy)
+					predicted := session.findPredictedCommand(bufCopy)
 					bufferMu.Lock()
 					if naiveBuffer == bufCopy {
 						overlay.SetPrediction(predicted)

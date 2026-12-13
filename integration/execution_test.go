@@ -31,7 +31,7 @@ func TestOverlappingCommandsFinishBeforeHistoryInsert(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec("UPDATE history_events SET cmd=cmd"); err != nil {
+	if _, err = tx.ExecContext(t.Context(), "UPDATE history_events SET cmd=cmd"); err != nil {
 		t.Fatal(err)
 	}
 	a := StartCommand("echo $PATH", func() scoring.Execution { return scoring.Execution{Session: "w", Pane: "a", CWD: "/a"} })
@@ -44,7 +44,7 @@ func TestOverlappingCommandsFinishBeforeHistoryInsert(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		var count int
-		err = db.QueryRow(`SELECT count(*) FROM history_events WHERE cmd='echo $PATH' AND duration_ns>=0 AND session_id='w'
+		err = db.QueryRowContext(t.Context(), `SELECT count(*) FROM history_events WHERE cmd='echo $PATH' AND duration_ns>=0 AND session_id='w'
  AND ((pane_id='a' AND cwd='/a' AND exit_code=0) OR (pane_id='b' AND cwd='/b' AND exit_code=1))`).Scan(&count)
 		if err != nil {
 			t.Fatal(err)

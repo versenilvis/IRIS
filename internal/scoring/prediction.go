@@ -1,0 +1,115 @@
+package scoring
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"strings"
+	"syscall"
+)
+
+type commandEvent struct {
+	id, prior, start, end   int64
+	session, pane, cmd, cwd string
+	code                    int
+}
+
+func (e commandEvent) completed() bool {
+	return e.end >= e.start && e.code >= 0 && e.code != 128+int(syscall.SIGINT) && e.code != 128+int(syscall.SIGTSTP) && e.code != 128+int(syscall.SIGSTOP)
+}
+
+type workflow struct {
+	last  commandEvent
+	panes map[string]commandEvent
+}
+
+func (w workflow) previous(pane string, at int64) commandEvent {
+	last := w.last
+	own := w.panes[pane]
+	if last.pane != pane && (last.end > at || last.end == 0 || own.end > last.start) {
+		return own
+	}
+	return last
+}
+
+type step struct {
+	cmd    string
+	failed bool
+}
+
+func learn(events []commandEvent, scope Execution) []Candidate {
+	flows := map[string]workflow{}
+	counts := map[step]map[string]Candidate{}
+	for _, e := range events {
+		w := flows[e.session]
+		if w.panes == nil || w.last.id != e.prior {
+			w = workflow{panes: make(map[string]commandEvent)}
+		}
+		prev := w.previous(e.pane, e.start)
+		if e.completed() && (e.prior == 0 || prev.completed() && prev.id != 0 && prev.end <= e.start) {
+			key := step{prev.cmd, prev.code != 0}
+			if counts[key] == nil {
+				counts[key] = map[string]Candidate{}
+			}
+			c := counts[key][e.cmd]
+			c.Cmd = e.cmd
+			c.Count++
+			c.Tier = max(c.Tier, tierOf(e.cwd, scope.Project, scope.CWD, scope.Project))
+			counts[key][e.cmd] = c
+		}
+		w.last = e
+		w.panes[e.pane] = e
+		flows[e.session] = w
+	}
+	current := flows[scope.Session]
+	prev := current.previous(scope.Pane, 1<<63-1)
+	if current.last.id != 0 && (prev.id == 0 || !prev.completed()) {
+		return nil
+	}
+	var out []Candidate
+	for _, c := range counts[step{prev.cmd, prev.code != 0}] {
+		if c.Cmd == prev.cmd && IsNavCommand(c.Cmd) {
+			continue
+		}
+		out = append(out, c)
+	}
+	slices.SortFunc(out, func(a, b Candidate) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(b.Tier, a.Tier), strings.Compare(a.Cmd, b.Cmd))
+	})
+	return out
+}
+
+const eventLimit = 1024
+
+func (f *FrecencyStore) predictionEvents(ctx context.Context, scope Execution, after int64) ([]commandEvent, error) {
+	filter, arg := "cwd=?", scope.CWD
+	if scope.Project != "" {
+		filter, arg = "project_id=?", scope.Project
+	}
+	rows, err := f.db.QueryContext(ctx, `SELECT id,session_id,pane_id,cmd,cwd,ran_at_ns,
+ COALESCE(ran_at_ns+duration_ns,0),COALESCE(exit_code,-1),
+ COALESCE((SELECT p.id FROM history_events p WHERE p.session_id=e.session_id AND p.ran_at_ns<e.ran_at_ns ORDER BY p.ran_at_ns DESC LIMIT 1),0)
+ FROM history_events e WHERE `+filter+` AND session_id IS NOT NULL AND id>? ORDER BY id DESC LIMIT ?`, arg, after, eventLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var events []commandEvent
+	for rows.Next() {
+		var e commandEvent
+		if err = rows.Scan(&e.id, &e.session, &e.pane, &e.cmd, &e.cwd, &e.start, &e.end, &e.code, &e.prior); err != nil {
+			return nil, err
+		}
+		events = append(events, e)
+	}
+	return events, rows.Err()
+}
+
+func (f *FrecencyStore) PredictionSteps(ctx context.Context, scope Execution) []Candidate {
+	events, err := f.predictionEvents(ctx, scope, 0)
+	if err != nil {
+		return nil
+	}
+	slices.SortFunc(events, func(a, b commandEvent) int { return cmp.Compare(a.start, b.start) })
+	return learn(events, scope)
+}
