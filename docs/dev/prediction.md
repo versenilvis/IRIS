@@ -1,6 +1,6 @@
 # Ghost text prediction
 
-With `[core]` prediction enabled (the default), IRIS renders a second hint after `›`. Only Right Arrow accepts it, at the end of the line. Tab accepts the ordinary menu selection. The prediction does not change History or Spec ranking.
+With `[core]` prediction enabled (the default), IRIS renders a second hint after `›`. Right Arrow accepts it at the end of the line. Tab accepts the menu selection. When the prompt is empty and the menu is closed, Tab also accepts a visible prediction. The prediction does not change History or Spec ranking.
 
 ## Execution history
 

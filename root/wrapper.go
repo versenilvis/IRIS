@@ -1268,6 +1268,31 @@ func runWrapper() {
 		renderer()
 	}
 
+	acceptPrediction := func(emptyPromptOnly bool) bool {
+		if !config.Get().Core.Prediction || disableGhostText.Load() {
+			return false
+		}
+		bufferMu.Lock()
+		pred := overlay.ShownPrediction()
+		if cursorOffset != 0 || (emptyPromptOnly && (naiveBuffer != "" || overlay.IsVisible())) ||
+			len(pred) <= len(naiveBuffer) || !strings.EqualFold(pred[:len(naiveBuffer)], naiveBuffer) {
+			bufferMu.Unlock()
+			return false
+		}
+		replace := replaceInputLine(pred)
+		if replace == nil {
+			bufferMu.Unlock()
+			return false
+		}
+		naiveBuffer = pred
+		bufferMu.Unlock()
+		writeStdout([]byte(overlay.ClearAndDisable()))
+		userNavigated.Store(false)
+		historyPreviewOnly.Store(false)
+		_, _ = ptmx.Write(replace)
+		return true
+	}
+
 	// reads from stdin and decides what to forward or intercept
 	// for most cases, I just handle the already have terminal shortcuts
 	// for some shortcuts like tab, enter, shift tab, ctrl r,
@@ -1496,6 +1521,8 @@ func runWrapper() {
 					var suggestion spec.Suggestion
 					if overlay.IsVisible() {
 						suggestion = overlay.GetCurrentSuggestion()
+					} else if acceptPrediction(true) {
+						shouldOverlayDraw = false
 					}
 					if suggestion.Cmd != "" {
 						activeModeMu.RLock()
@@ -1552,23 +1579,10 @@ func runWrapper() {
 				suppressRenderUntil = time.Time{}
 				bufferMu.Unlock()
 
-				if matched, size := config.MatchKey(inputSlice[i:], "right"); matched && config.Get().Core.Prediction && !disableGhostText.Load() {
-					bufferMu.Lock()
-					pred := overlay.ShownPrediction()
-					if cursorOffset == 0 && len(pred) > len(naiveBuffer) && strings.EqualFold(pred[:len(naiveBuffer)], naiveBuffer) {
-						if replace := replaceInputLine(pred); replace != nil {
-							naiveBuffer = pred
-							bufferMu.Unlock()
-							writeStdout([]byte(overlay.ClearAndDisable()))
-							userNavigated.Store(false)
-							historyPreviewOnly.Store(false)
-							_, _ = ptmx.Write(replace)
-							i += size - 1
-							shouldOverlayDraw = false
-							continue
-						}
-					}
-					bufferMu.Unlock()
+				if matched, size := config.MatchKey(inputSlice[i:], "right"); matched && acceptPrediction(false) {
+					i += size - 1
+					shouldOverlayDraw = false
+					continue
 				}
 				if matchedRight, navConsumed := config.MatchKey(inputSlice[i:], config.Get().Keybindings.NavigateRight); matchedRight && config.Get().Keybindings.NavigateRight != "" {
 					rawSeq := append([]byte(nil), inputSlice[i:i+navConsumed]...)

@@ -361,3 +361,27 @@ func TestMenuGhostTextExpandsPrefixN(t *testing.T) {
 		t.Fatalf("prompt = %q; want 'npx tailwindcss -i input.css'\nscreen:\n%s", got, screen(term))
 	}
 }
+
+func TestTabAcceptsVisiblePredictionAtEmptyPrompt(t *testing.T) {
+	home := predictionHome(t)
+	store, err := scoring.NewFrecencyStore(filepath.Join(home, ".local/share/iris/history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.Record(t.Context(), "git add .", home, 0); err != nil {
+		t.Fatal(err)
+	}
+	term := startIn(t, home, "IRIS_CORE_MODE=history")
+	defer func() { _ = term.Close() }()
+	waitForPrediction(t, term, "git add .")
+	if err := term.SendKeys(tuitest.Tab); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.Type("x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.WaitForText("git add .x", time.Second); err != nil {
+		t.Fatalf("expected editable prediction after Tab: %s", screen(term))
+	}
+}
