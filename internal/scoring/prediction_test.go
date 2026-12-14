@@ -1,6 +1,7 @@
 package scoring
 
 import (
+	"syscall"
 	"testing"
 	"time"
 )
@@ -91,4 +92,45 @@ func TestNavigationCountsUseStartDirectory(t *testing.T) {
 	if got := h.NavigationCounts()["z am"]; got != 0 {
 		t.Fatalf("at destination got %d", got)
 	}
+}
+
+func TestDirectoryArrivalIsNotSessionStartup(t *testing.T) {
+	f := newTestStore(t)
+	ctx := t.Context()
+	var at int64
+	add := func(session, cwd, cmd string, code int) {
+		t.Helper()
+		at += 10
+		run := Execution{Session: session, Pane: "pane", CWD: cwd, Project: cwd}
+		id, err := f.StartExecution(ctx, HistoryEntry{Cmd: cmd, RanAtNS: at}, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code >= 0 {
+			if err = f.FinishExecution(ctx, id, time.Nanosecond, code); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, session := range []string{"a", "b", "c"} {
+		add(session, "repo", "z ir", 0)
+	}
+	for session, code := range map[string]int{"d": -1, "e": 128 + int(syscall.SIGTSTP), "f": 130, "g": 0} {
+		add(session, "home", "z am", 0)
+		add(session, "repo", "pi", code)
+	}
+	var h PredictionHistory
+	scope := Execution{Session: "now", Pane: "pane", CWD: "repo", Project: "repo"}
+	check := func(cmd string, count int) {
+		t.Helper()
+		got, err := h.Refresh(ctx, f, scope)
+		if err != nil || len(got) == 0 || got[0].Cmd != cmd || got[0].Count != count {
+			t.Fatalf("want %q x%d, got %v, %v", cmd, count, got, err)
+		}
+	}
+	check("z ir", 3)
+	add("now", "home", "z am", 0)
+	check("pi", 3)
+	scope.Pane = "other"
+	check("z ir", 3)
 }

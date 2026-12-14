@@ -12,6 +12,7 @@ type commandEvent struct {
 	id, prior, start, end   int64
 	session, pane, cmd, cwd string
 	code                    int
+	arrived                 bool
 }
 
 func (e commandEvent) completed() bool {
@@ -86,6 +87,24 @@ func learn(events []commandEvent, scope Execution) []Candidate {
 	return out
 }
 
+func directoryStarts(events []commandEvent, cwd string) []Candidate {
+	counts := make(map[string]int)
+	for _, e := range events {
+		// Entering an interactive app is a useful choice even before it returns.
+		if e.cwd == cwd && e.arrived && e.code != 128+int(syscall.SIGINT) {
+			counts[e.cmd]++
+		}
+	}
+	var out []Candidate
+	for cmd, n := range counts {
+		out = append(out, Candidate{Cmd: cmd, Count: n, Tier: 4})
+	}
+	slices.SortFunc(out, func(a, b Candidate) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), strings.Compare(a.Cmd, b.Cmd))
+	})
+	return out
+}
+
 const eventLimit = 1024
 
 func (f *FrecencyStore) predictionEvents(ctx context.Context, scope Execution, after int64) ([]commandEvent, error) {
@@ -95,7 +114,10 @@ func (f *FrecencyStore) predictionEvents(ctx context.Context, scope Execution, a
 	}
 	rows, err := f.db.QueryContext(ctx, `SELECT id,session_id,pane_id,cmd,cwd,ran_at_ns,
  COALESCE(ran_at_ns+duration_ns,0),COALESCE(exit_code,-1),
- COALESCE((SELECT p.id FROM history_events p WHERE p.session_id=e.session_id AND p.ran_at_ns<e.ran_at_ns ORDER BY p.ran_at_ns DESC LIMIT 1),0)
+ COALESCE((SELECT p.id FROM history_events p WHERE p.session_id=e.session_id AND p.ran_at_ns<e.ran_at_ns ORDER BY p.ran_at_ns DESC LIMIT 1),0),
+ COALESCE((SELECT p.cwd<>e.cwd AND p.exit_code=0 FROM history_events p
+ WHERE p.session_id=e.session_id AND p.pane_id=e.pane_id AND p.ran_at_ns<e.ran_at_ns
+ ORDER BY p.ran_at_ns DESC LIMIT 1),0)
  FROM history_events e WHERE `+filter+` AND session_id IS NOT NULL AND id>? ORDER BY id DESC LIMIT ?`, arg, after, eventLimit)
 	if err != nil {
 		return nil, err
@@ -104,7 +126,7 @@ func (f *FrecencyStore) predictionEvents(ctx context.Context, scope Execution, a
 	var events []commandEvent
 	for rows.Next() {
 		var e commandEvent
-		if err = rows.Scan(&e.id, &e.session, &e.pane, &e.cmd, &e.cwd, &e.start, &e.end, &e.code, &e.prior); err != nil {
+		if err = rows.Scan(&e.id, &e.session, &e.pane, &e.cmd, &e.cwd, &e.start, &e.end, &e.code, &e.prior, &e.arrived); err != nil {
 			return nil, err
 		}
 		events = append(events, e)
@@ -153,6 +175,16 @@ func (h *PredictionHistory) Refresh(ctx context.Context, f *FrecencyStore, scope
 			}
 		}
 		slices.SortFunc(h.events, func(a, b commandEvent) int { return cmp.Compare(a.start, b.start) })
+	}
+	// The jump itself belongs to the source project and may be absent from this snapshot.
+	var arrived bool
+	err = f.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT cwd<>? AND exit_code=0 FROM history_events
+ WHERE session_id=? AND pane_id=? ORDER BY ran_at_ns DESC LIMIT 1),0)`, scope.CWD, scope.Session, scope.Pane).Scan(&arrived)
+	if err != nil {
+		return nil, err
+	}
+	if arrived {
+		return directoryStarts(h.events, scope.CWD), nil
 	}
 	return learn(h.events, scope), nil
 }

@@ -14,6 +14,8 @@ Each shell has a fallback session ID. In tmux, the server PID, server start time
 
 A background worker preloads up to 1,024 recent execution events per project or directory. It refreshes incrementally, revisiting unfinished events. The prompt uses a snapshot of learned sequences and frequent commands. At a new prompt, a repeated session opener takes priority over project frequency. An empty prompt needs at least two observations and a clear lead. Ties leave the prompt blank. Typed prefixes can match less frequent candidates.
 
+After a successful directory change, IRIS prioritizes the first command usually launched in that exact destination, even across project boundaries. It compares consecutive working directories in the same pane, so aliases and directory jump tools work without resolving their arguments. Running or suspended apps count as launches here. They do not count as successful completions or extend a sequence. An interrupt (Ctrl+C) removes the launch from this count on refresh.
+
 ## Core Concepts
 
 ### 1. Project Scoping (`project_id`)
