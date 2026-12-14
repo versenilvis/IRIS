@@ -25,8 +25,10 @@ import (
 	"github.com/versenilvis/iris/integration/shell"
 	"github.com/versenilvis/iris/internal/ai"
 	"github.com/versenilvis/iris/internal/config"
+	"github.com/versenilvis/iris/internal/ctxcheck"
 	"github.com/versenilvis/iris/internal/logger"
 	"github.com/versenilvis/iris/internal/scoring"
+	"github.com/versenilvis/iris/internal/workspace"
 	"github.com/versenilvis/iris/spec"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
@@ -69,6 +71,41 @@ func setPrevRecordedInfo(cmd, cwd string, exitCode int) {
 	prevRecordedCommand = cmd
 	prevCmdCwd = cwd
 	prevRecordedExitCode = exitCode
+}
+
+var (
+	predictLogOnce sync.Once
+	predictLogMu   sync.Mutex
+)
+
+func logPredictionDebug(msg string) {
+	cacheDir, err := config.CachePath()
+	if err != nil {
+		return
+	}
+	logPath := filepath.Join(cacheDir, "predict.log")
+
+	predictLogMu.Lock()
+	defer predictLogMu.Unlock()
+
+	predictLogOnce.Do(func() {
+		_ = os.MkdirAll(cacheDir, 0o700)
+		_ = os.Chmod(cacheDir, 0o700)
+	})
+
+	if fi, statErr := os.Stat(logPath); statErr == nil && fi.Size() > 10*1024*1024 {
+		_ = os.Rename(logPath, logPath+".old")
+	}
+
+	f, openErr := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if openErr != nil {
+		return
+	}
+	defer f.Close()
+	_ = os.Chmod(logPath, 0o600)
+
+	tStr := time.Now().Format("2006-01-02T15:04:05.000Z07:00")
+	_, _ = fmt.Fprintf(f, "%s %s\n", tStr, msg)
 }
 
 func loadMode() string {
@@ -242,6 +279,7 @@ func runWrapper() {
 		shellName = detectShell()
 	}
 
+	session := newPredictionSession()
 	shell.Init(shellName)
 	if store, storeErr := scoring.GetFrecencyStore(); storeErr == nil {
 		integration.SetHistoryStore(store)
@@ -331,8 +369,8 @@ func runWrapper() {
 		logger.Warnf("stdinFile is not a terminal, skipping raw mode")
 	}
 
-	sigCh := make(chan os.Signal, 2)
-	signal.Notify(sigCh, syscall.SIGWINCH, syscall.SIGUSR1)
+	sigCh := make(chan os.Signal, 4)
+	signal.Notify(sigCh, syscall.SIGWINCH, syscall.SIGUSR1, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -345,6 +383,15 @@ func runWrapper() {
 		}()
 		for s := range sigCh {
 			switch s {
+			case syscall.SIGTERM, syscall.SIGHUP:
+				restoreTerminal()
+				if c.Process != nil {
+					// kill entire shell process group to prevent orphan processes
+					_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
+					_ = c.Process.Kill()
+				}
+				_ = ptmx.Close()
+				os.Exit(0)
 			case syscall.SIGWINCH:
 				logger.Debugf("Received SIGWINCH terminal resize signal")
 				_ = pty.InheritSize(stdinFile, ptmx) // handle terminal window resize
@@ -452,7 +499,18 @@ func runWrapper() {
 	disableGhostText.Store(config.Get().UI.GhostText == config.GhostTextOff)
 	var renderOverlayFn atomic.Value // holds func()
 	renderOverlayFn.Store(func() {})
+	predictions := predictionCache{refresh: make(chan struct{}, 1)}
+	predictCtx, stopPredict := context.WithCancel(context.Background())
+	defer stopPredict()
+	go predictions.run(predictCtx, session, func() {
+		if render, ok := renderOverlayFn.Load().(func()); ok {
+			render()
+		}
+	})
+	predictions.request()
 	config.AutoDetectConfigChange(func(cfg *config.Config) {
+		predictions.reset()
+		predictions.request()
 		disableGhostText.Store(cfg.UI.GhostText == config.GhostTextOff)
 		if renderer, ok := renderOverlayFn.Load().(func()); ok {
 			renderer()
@@ -725,6 +783,14 @@ func runWrapper() {
 				pLen := integration.ComputeCursorCol(lastPromptBuf)
 				if pLen >= 0 {
 					overlay.SetPromptLen(pLen)
+					if config.Get().UI.GhostText != config.GhostTextOff {
+						disableGhostText.Store(false)
+					}
+					if config.Get().Core.Prediction {
+						if render, ok := renderOverlayFn.Load().(func()); ok {
+							render()
+						}
+					}
 				}
 			}
 		}
@@ -746,6 +812,8 @@ func runWrapper() {
 		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		scanner.Split(nullTokenSplit)
 
+		var pending *integration.PendingCommand
+		var startCWD string
 		for scanner.Scan() {
 			query := scanner.Text()
 
@@ -757,7 +825,13 @@ func runWrapper() {
 			}
 
 			if cwd, ok := strings.CutPrefix(query, "IRIS_CWD:"); ok {
+				changed := cwd != spec.GetCWD()
 				spec.SetCWD(cwd)
+				if changed {
+					predictions.reset()
+					predictions.request()
+				}
+				workspace.InvalidateProjectIDCache()
 				syncProcessCWD(cwd)
 				if watchdogCWD != nil {
 					_, _ = fmt.Fprintf(watchdogCWD, "%s\x00", cwd)
@@ -798,7 +872,10 @@ func runWrapper() {
 				cursorOffset = 0
 				bufferMu.Unlock()
 				if cmd != "" {
-					integration.RecordSessionCommand(cmd)
+					predictions.reset()
+					startCWD = spec.GetCWD()
+					cwd := startCWD
+					pending = integration.StartCommand(cmd, func() scoring.Execution { return session.execution(cwd) })
 				}
 				writeStdout([]byte(overlay.ClearAndDisable()))
 				SetCurrentAISuggestion(nil)
@@ -806,17 +883,16 @@ func runWrapper() {
 			}
 
 			if query == "IRIS_CMD_STOP" || strings.HasPrefix(query, "IRIS_CMD_STOP:") {
-				exitCode := 0
+				exitCode := -1
 				if after, ok := strings.CutPrefix(query, "IRIS_CMD_STOP:"); ok {
 					if code, err := strconv.Atoi(after); err == nil {
 						exitCode = code
 					}
 				}
 				isCommandActive.Store(false)
-				// the shell reached a new prompt, so nothing owns the alternate
-				// screen any more even if a killed TUI never restored it
 				isAltScreenActive.Store(false)
 				SetCurrentAISuggestion(nil)
+				ctxcheck.InvalidateCache()
 				bufferMu.Lock()
 				cmdToRecord := strings.TrimSpace(confirmed)
 				confirmed, submitted = "", ""
@@ -828,7 +904,9 @@ func runWrapper() {
 						spec.ApplySessionEnvFromCommand(cmdToRecord)
 					}
 					spec.RecordUsedVarsFromCommand(cmdToRecord)
-					cwd := spec.GetCWD()
+					pending.Finish(exitCode, predictions.request)
+					pending = nil
+					cwd := startCWD
 					prevSkeleton, prevCwd := getPrevRecordedInfo()
 					currSkeleton := scoring.ExtractSkeleton(cmdToRecord)
 					go func(c, d string, code int, pSkel, pCwd, cSkel string) {
@@ -916,6 +994,14 @@ func runWrapper() {
 				if !wasEmpty {
 					writeStdout([]byte(overlay.ClearAndDisable()))
 					SetCurrentAISuggestion(nil)
+				}
+				if config.Get().UI.GhostText != config.GhostTextOff {
+					disableGhostText.Store(false)
+				}
+				if config.Get().Core.Prediction {
+					if renderer, ok := renderOverlayFn.Load().(func()); ok {
+						renderer()
+					}
 				}
 				continue
 			}
@@ -1062,6 +1148,23 @@ func runWrapper() {
 			// cursor sits at the start of a line that still has content, which
 			// is not the same as nothing being typed.
 			if queryForSearch == "" && !overlay.IsVisible() {
+				if config.Get().Core.Prediction && !disableGhostText.Load() {
+					predicted := predictions.find("", getShellName())
+					bufferMu.Lock()
+					if naiveBuffer != "" || isCommandActive.Load() {
+						bufferMu.Unlock()
+						return
+					}
+					overlay.SetPrediction(predicted)
+					if predicted != "" {
+						b.WriteString(overlay.RenderGhostText("", false, true))
+						bufferMu.Unlock()
+						writeStdout([]byte(b.String()))
+						return
+					}
+					bufferMu.Unlock()
+				}
+				overlay.SetPrediction("")
 				writeStdout([]byte(overlay.ClearAndDisable()))
 				SetCurrentAISuggestion(nil)
 				return
@@ -1077,6 +1180,17 @@ func runWrapper() {
 			}
 			logger.Debugf("Render results found: %d", len(results))
 
+			predicted := ""
+			if offsetCopy == 0 && !disableGhostText.Load() {
+				predicted = predictions.find(bufCopy, getShellName())
+			}
+			bufferMu.Lock()
+			stale := naiveBuffer != queryForSearch || cursorOffset != offsetCopy || isCommandActive.Load()
+			bufferMu.Unlock()
+			if stale {
+				return
+			}
+			overlay.SetPrediction(predicted)
 			if offsetCopy > 0 && tail != "" && modeCopy == "spec" {
 				for i := range results {
 					if !strings.HasSuffix(results[i].Cmd, tail) {
@@ -1087,6 +1201,9 @@ func runWrapper() {
 
 			if len(results) == 0 || (len(results) == 1 && strings.TrimSpace(results[0].Cmd) == strings.TrimSpace(queryForSearch) && !strings.HasSuffix(bufCopy, " ")) {
 				b.WriteString(overlay.HideMenu(queryForSearch))
+				if !disableGhostText.Load() && overlay.GetPrediction() != "" {
+					b.WriteString(overlay.RenderGhostText(bufCopy, false, offsetCopy == 0))
+				}
 				writeStdout([]byte(b.String()))
 				return
 			}
@@ -1151,6 +1268,31 @@ func runWrapper() {
 		renderer()
 	}
 
+	acceptPrediction := func(emptyPromptOnly bool) bool {
+		if !config.Get().Core.Prediction || disableGhostText.Load() {
+			return false
+		}
+		bufferMu.Lock()
+		pred := overlay.ShownPrediction()
+		if cursorOffset != 0 || (emptyPromptOnly && (naiveBuffer != "" || overlay.IsVisible())) ||
+			len(pred) <= len(naiveBuffer) || !strings.EqualFold(pred[:len(naiveBuffer)], naiveBuffer) {
+			bufferMu.Unlock()
+			return false
+		}
+		replace := replaceInputLine(pred)
+		if replace == nil {
+			bufferMu.Unlock()
+			return false
+		}
+		naiveBuffer = pred
+		bufferMu.Unlock()
+		writeStdout([]byte(overlay.ClearAndDisable()))
+		userNavigated.Store(false)
+		historyPreviewOnly.Store(false)
+		_, _ = ptmx.Write(replace)
+		return true
+	}
+
 	// reads from stdin and decides what to forward or intercept
 	// for most cases, I just handle the already have terminal shortcuts
 	// for some shortcuts like tab, enter, shift tab, ctrl r,
@@ -1168,6 +1310,19 @@ func runWrapper() {
 				paste = nil
 				_, _ = ptmx.Write(inputSlice[:n])
 				continue
+			}
+
+			if session.pane != "" && config.Get().Core.Prediction {
+				now := time.Now().UnixNano()
+				if now-predictions.last.Swap(now) > int64(250*time.Millisecond) {
+					predictions.request()
+				}
+			}
+			if paste == nil && n > 2 && inputSlice[0] != '\033' {
+				writeStdout([]byte(overlay.HideGhostTextSync()))
+				if overlay.IsVisible() {
+					writeStdout([]byte(overlay.Clear()))
+				}
 			}
 
 			shouldOverlayDraw := false
@@ -1366,6 +1521,8 @@ func runWrapper() {
 					var suggestion spec.Suggestion
 					if overlay.IsVisible() {
 						suggestion = overlay.GetCurrentSuggestion()
+					} else if acceptPrediction(true) {
+						shouldOverlayDraw = false
 					}
 					if suggestion.Cmd != "" {
 						activeModeMu.RLock()
@@ -1422,6 +1579,11 @@ func runWrapper() {
 				suppressRenderUntil = time.Time{}
 				bufferMu.Unlock()
 
+				if matched, size := config.MatchKey(inputSlice[i:], "right"); matched && acceptPrediction(false) {
+					i += size - 1
+					shouldOverlayDraw = false
+					continue
+				}
 				if matchedRight, navConsumed := config.MatchKey(inputSlice[i:], config.Get().Keybindings.NavigateRight); matchedRight && config.Get().Keybindings.NavigateRight != "" {
 					rawSeq := append([]byte(nil), inputSlice[i:i+navConsumed]...)
 					i += navConsumed - 1
@@ -1660,9 +1822,8 @@ func runWrapper() {
 						writeStdout([]byte(overlay.HideGhostTextSync()))
 						bufferMu.Lock()
 						if naiveBuffer != "" || overlay.IsVisible() {
-							cursorOffset--
-							if cursorOffset < 0 {
-								cursorOffset = 0
+							if cursorOffset > 0 {
+								cursorOffset--
 							}
 							shouldOverlayDraw = true
 							userNavigated.Store(false)
@@ -1861,6 +2022,12 @@ func runWrapper() {
 							writeStdout([]byte(overlay.ClearAndDisable()))
 							SetCurrentAISuggestion(nil)
 							userNavigated.Store(false)
+							if isEmptyNow && config.Get().Core.Prediction {
+								if config.Get().UI.GhostText != config.GhostTextOff {
+									disableGhostText.Store(false)
+								}
+								shouldOverlayDraw = true
+							}
 							continue
 						}
 						shouldOverlayDraw = true
@@ -1883,6 +2050,12 @@ func runWrapper() {
 							writeStdout([]byte(overlay.ClearAndDisable()))
 							SetCurrentAISuggestion(nil)
 							userNavigated.Store(false)
+							if isEmptyNow && config.Get().Core.Prediction {
+								if config.Get().UI.GhostText != config.GhostTextOff {
+									disableGhostText.Store(false)
+								}
+								shouldOverlayDraw = true
+							}
 							continue
 						}
 						shouldOverlayDraw = true

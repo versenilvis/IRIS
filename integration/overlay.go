@@ -220,7 +220,28 @@ type Overlay struct {
 	// ScreenLine is what iris believes the shell is currently displaying. It
 	// trails TypedQuery while a rewrite is held back during navigation, and the
 	// box is placed against this, not against the entry being highlighted.
-	ScreenLine string
+	ScreenLine      string
+	PredictedCmd    string
+	shownPrediction string
+}
+
+func (o *Overlay) SetPrediction(cmd string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.PredictedCmd = cmd
+	o.shownPrediction = ""
+}
+
+func (o *Overlay) ShownPrediction() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.shownPrediction
+}
+
+func (o *Overlay) GetPrediction() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.PredictedCmd
 }
 
 // SetScreenLine records that the shell's line now holds q.
@@ -429,6 +450,7 @@ func (o *Overlay) ClearGhostLen() int {
 	defer o.mu.Unlock()
 	l := o.LastGhostLen
 	o.LastGhostLen = 0
+	o.shownPrediction = ""
 	return l
 }
 
@@ -554,6 +576,7 @@ func (o *Overlay) ClearGhostTextState() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.LastGhostLen = 0
+	o.shownPrediction = ""
 }
 
 func (o *Overlay) clearGhostTextAtEnd(s *strings.Builder, padLen int) {
@@ -578,6 +601,7 @@ func (o *Overlay) HideGhostTextSync() string {
 		var s strings.Builder
 		o.clearGhostTextAtEnd(&s, o.LastGhostLen+4)
 		o.LastGhostLen = 0
+		o.shownPrediction = ""
 		return s.String()
 	}
 	return ""
@@ -587,11 +611,14 @@ func (o *Overlay) RenderGhostText(buffer string, userNavigated bool, cursorAtEnd
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	if !o.Visible || len(o.Items) == 0 {
+	hasItems := o.Visible && len(o.Items) > 0
+	hasPrediction := config.Get().Core.Prediction && o.PredictedCmd != "" && cursorAtEnd
+	if !hasItems && !hasPrediction {
 		if o.LastGhostLen > 0 {
 			var s strings.Builder
 			o.clearGhostTextAtEnd(&s, o.LastGhostLen+4)
 			o.LastGhostLen = 0
+			o.shownPrediction = ""
 			return s.String()
 		}
 		return ""
@@ -599,7 +626,27 @@ func (o *Overlay) RenderGhostText(buffer string, userNavigated bool, cursorAtEnd
 
 	var s strings.Builder
 	ghostText := o.ghostText(buffer, cursorAtEnd)
-
+	o.shownPrediction = ""
+	if hasPrediction {
+		pred := o.PredictedCmd
+		if len(pred) > len(buffer) && strings.EqualFold(pred[:len(buffer)], buffer) && !strings.ContainsAny(pred, "\r\n\t") && !strings.EqualFold(strings.Join(strings.Fields(pred), " "), strings.Join(strings.Fields(buffer+ghostText), " ")) {
+			hint := PredictionSymbol + " " + pred
+			if buffer+ghostText != "" && !strings.HasSuffix(buffer+ghostText, " ") {
+				hint = " " + hint
+			}
+			width := termWidth()
+			if width > 0 {
+				room := width - inputPosition(o.PromptLen, buffer)%width - lipgloss.Width(ghostText) - 1
+				if room > lipgloss.Width(PredictionSymbol)+2 {
+					if lipgloss.Width(hint) > room {
+						hint = truncateToWidth(hint, room-1) + "…"
+					}
+					ghostText += hint
+					o.shownPrediction = pred
+				}
+			}
+		}
+	}
 	if ghostText != "" {
 		width := termWidth()
 		totalCol := inputPosition(o.PromptLen, buffer)
@@ -1006,7 +1053,18 @@ func (o *Overlay) draw() string {
 		ctrlRKey := keyStyle.Render(config.FormatKeyName(config.Get().Keybindings.ToggleMode))
 		acceptText := lipgloss.NewStyle().Foreground(lipgloss.Color(t.ScrollInfo)).Render(" Accept")
 		modeText := lipgloss.NewStyle().Foreground(lipgloss.Color(t.ScrollInfo)).Render(" Mode")
-		footerInfo = fmt.Sprintf(" %s%s • %s%s ", selectKey, acceptText, ctrlRKey, modeText)
+		if o.shownPrediction != "" && config.Get().Core.Prediction {
+			rightArrowKey := keyStyle.Render("→")
+			predictText := lipgloss.NewStyle().Foreground(lipgloss.Color(t.ScrollInfo)).Render(" Predict")
+			candidate := fmt.Sprintf(" %s%s • %s%s • %s%s ", selectKey, acceptText, rightArrowKey, predictText, ctrlRKey, modeText)
+			if lipgloss.Width(candidate)+2 <= inner {
+				footerInfo = candidate
+			} else {
+				footerInfo = fmt.Sprintf(" %s%s • %s%s ", selectKey, acceptText, ctrlRKey, modeText)
+			}
+		} else {
+			footerInfo = fmt.Sprintf(" %s%s • %s%s ", selectKey, acceptText, ctrlRKey, modeText)
+		}
 	}
 
 	s.WriteString(titledEdge("╰", "╯", inner, footerInfo, border, inner-lipgloss.Width(footerInfo)-2))
@@ -1072,6 +1130,7 @@ func (o *Overlay) HideMenu(query string) string {
 	if o.LastGhostLen > 0 {
 		o.clearGhostTextAtEnd(&s, o.LastGhostLen+10)
 		o.LastGhostLen = 0
+		o.shownPrediction = ""
 	}
 
 	clearLinesBelow(&s, o.rowsBelowCursor(), clearRows())
@@ -1096,6 +1155,7 @@ func (o *Overlay) ClearAndDisable() string {
 	o.UserNavigated = false
 	o.Cursor = 0
 	o.StartIdx = 0
+	o.PredictedCmd = ""
 
 	var s strings.Builder
 	s.WriteString(ansi.ResetModeAutoWrap)
@@ -1103,6 +1163,7 @@ func (o *Overlay) ClearAndDisable() string {
 	if o.LastGhostLen > 0 {
 		o.clearGhostTextAtEnd(&s, o.LastGhostLen+10)
 		o.LastGhostLen = 0
+		o.shownPrediction = ""
 	}
 
 	clearLinesBelow(&s, o.rowsBelowCursor(), clearRows())

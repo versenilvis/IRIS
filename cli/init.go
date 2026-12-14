@@ -264,8 +264,21 @@ if set -q IRIS_PID; and set -q IRIS_FD
     set -g _iris_last_abbrs ""
     set -g _iris_last_func_count 0
 
+    function _iris_stopped_jobs
+        set -lx LC_ALL C
+        builtin jobs | string replace -rf '^\d+\s+(\d+)\s+(?:\S+\s+)?stopped\s.*' '$1'
+    end
+
     function _iris_postexec --on-event fish_postexec
-        printf "IRIS_CMD_STOP:%%d\x00" $status >&$IRIS_FD 2>/dev/null
+        set -l code $status
+        # Fish can report the previous exit status when the foreground job stops.
+        for job in (_iris_stopped_jobs)
+            if not contains -- "$job" $_iris_stopped_before
+                set code -1
+                break
+            end
+        end
+        printf "IRIS_CMD_STOP:%%d\x00" $code >&$IRIS_FD 2>/dev/null
     end
 
     function _iris_fish_precmd --on-event fish_prompt
@@ -290,6 +303,7 @@ if set -q IRIS_PID; and set -q IRIS_FD
         end
     end
     function _iris_fish_preexec --on-event fish_preexec
+        set -g _iris_stopped_before (_iris_stopped_jobs)
         printf "IRIS_CMD_START:%%s\x00" "$argv[1]" >&$IRIS_FD 2>/dev/null
     end
     printf "IRIS_SHELL:fish:%%s\x00" "$fish_pid" >&$IRIS_FD 2>/dev/null
@@ -412,6 +426,9 @@ auto-execute = false
 auto-close = false
 spec-in-history = true
 navigate-closed = "history"
+
+# predict next command based on learned command sequences
+prediction = true
 
 [ui]
 style = "modern"
