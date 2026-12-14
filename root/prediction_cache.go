@@ -16,6 +16,7 @@ import (
 type predictionSnapshot struct {
 	cwd            string
 	steps, history []scoring.Candidate
+	navigation     map[string]int
 	version        uint64
 }
 
@@ -62,7 +63,7 @@ func (p *predictionCache) run(ctx context.Context, session predictionSession, re
 		wait, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 		steps, err := history.Refresh(wait, store, scope)
 		candidates := store.QueryHistoryCandidates(wait, "", cwd, scope.Project)
-		snap := &predictionSnapshot{cwd: cwd, steps: steps, history: candidates, version: version}
+		snap := &predictionSnapshot{cwd: cwd, steps: steps, history: candidates, navigation: history.NavigationCounts(), version: version}
 		cancel()
 		if err != nil || cwd != spec.GetCWD() || !config.Get().Core.Prediction || version != p.version.Load() {
 			continue
@@ -88,13 +89,24 @@ func (s *predictionSnapshot) choose(query, shellName string) string {
 	dialect, _ := ctxcheck.DialectFromShell(shellName)
 	for _, list := range [][]scoring.Candidate{s.steps, s.history} {
 		if query == "" {
-			if len(list) == 0 || list[0].Tier == 0 || list[0].Count < 2 {
+			var best scoring.Candidate
+			for _, c := range list {
+				if c.Tier == 0 || scoring.IsNavCommand(c.Cmd) && s.navigation[c.Cmd] < 2 {
+					continue
+				}
+				if best.Cmd == "" {
+					best = c
+					continue
+				}
+				if best.Count >= 2 && best.Count <= c.Count {
+					return ""
+				}
+				break
+			}
+			if best.Count < 2 {
 				continue
 			}
-			if len(list) > 1 && list[1].Tier > 0 && list[0].Count <= list[1].Count {
-				return ""
-			}
-			list = list[:1]
+			list = []scoring.Candidate{best}
 		}
 		for _, c := range list {
 			if c.Cmd == "fg" || c.Cmd == "bg" || strings.HasPrefix(c.Cmd, "fg ") || strings.HasPrefix(c.Cmd, "bg ") {

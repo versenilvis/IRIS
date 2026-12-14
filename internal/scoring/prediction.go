@@ -156,3 +156,14 @@ func (h *PredictionHistory) Refresh(ctx context.Context, f *FrecencyStore, scope
 	}
 	return learn(h.events, scope), nil
 }
+
+func (h *PredictionHistory) NavigationCounts() map[string]int {
+	// Older frequency records can associate a jump with its destination.
+	counts := make(map[string]int)
+	for _, e := range h.events {
+		if e.cwd == h.scope.CWD && e.completed() && e.code == 0 && IsNavCommand(e.cmd) {
+			counts[e.cmd]++
+		}
+	}
+	return counts
+}

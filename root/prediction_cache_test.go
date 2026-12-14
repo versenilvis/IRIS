@@ -23,3 +23,23 @@ func TestPromptPredictionConfidence(t *testing.T) {
 	s.history = nil
 	check("", "")
 }
+
+func TestEmptyPromptSkipsLegacyDirectoryJumps(t *testing.T) {
+	jump := scoring.Candidate{Cmd: "z am", Count: 14, Tier: 4}
+	status := scoring.Candidate{Cmd: "git status", Count: 3, Tier: 4}
+	s := predictionSnapshot{cwd: t.TempDir(), history: []scoring.Candidate{jump, status}}
+	if got := s.choose("", "zsh"); got != "git status" {
+		t.Fatalf("at destination got %q", got)
+	}
+	if got := s.choose("z ", "zsh"); got != "z am" {
+		t.Fatalf("typed prefix got %q", got)
+	}
+	s.steps = []scoring.Candidate{jump}
+	if got := s.choose("", "zsh"); got != "git status" {
+		t.Fatalf("shared project got %q", got)
+	}
+	s.navigation = map[string]int{"z am": 2}
+	if got := s.choose("", "zsh"); got != "z am" {
+		t.Fatalf("at origin got %q", got)
+	}
+}

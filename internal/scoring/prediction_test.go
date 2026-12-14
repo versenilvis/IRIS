@@ -76,3 +76,19 @@ func TestRefreshPendingExecution(t *testing.T) {
 	check(1)
 	check(1)
 }
+
+func TestNavigationCountsUseStartDirectory(t *testing.T) {
+	h := PredictionHistory{scope: Execution{CWD: "home"}, events: []commandEvent{
+		{cwd: "home", cmd: "z am", start: 1, end: 2},
+		{cwd: "home", cmd: "z am", start: 3, end: 4},
+		{cwd: "home", cmd: "z am", start: 5, end: 6, code: 1},
+		{cwd: "Ambxst", cmd: "z am", start: 7, end: 8, code: 130},
+	}}
+	if got := h.NavigationCounts()["z am"]; got != 2 {
+		t.Fatalf("at home got %d", got)
+	}
+	h.scope.CWD = "Ambxst"
+	if got := h.NavigationCounts()["z am"]; got != 0 {
+		t.Fatalf("at destination got %d", got)
+	}
+}
