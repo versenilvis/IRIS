@@ -33,7 +33,7 @@ fi
 
 # a non-interactive shell (tool runners sourcing rc files, scripts) has no
 # prompt to complete, and exec'ing here would seize the tty from the real iris
-if [[ -o interactive ]] && [ -t 0 ] && [ -z "$IRIS_PID" ] && [ -z "$IRIS_RESCUE" ] && [ -z "$ZSH_EXECUTION_STRING" ]; then
+if [[ -o interactive ]] && [ -t 0 ] && [ -z "$IRIS_PID" ] && [ -z "$IRIS_RESCUE" ] && [ -z "$ZSH_EXECUTION_STRING" ] && [ "$TERM_PROGRAM" != "WarpTerminal" ]; then
     export IRIS_ACTIVE_SHELL="zsh"
     if [ -n "$FNM_MULTISHELL_PATH" ]; then
         path=(${path:#*fnm_multishells*})
