@@ -111,6 +111,34 @@ func TestInitAutostartSkipsExecutionString(t *testing.T) {
 	}
 }
 
+func TestInitAutostartSkipsHerdr(t *testing.T) {
+	guards := map[string]string{
+		"zsh":  `[ "${HERDR_ENV:-}" != "1" ]`,
+		"bash": `[ "${HERDR_ENV:-}" != "1" ]`,
+		"fish": `test "$HERDR_ENV" != "1"`,
+	}
+
+	for shell, guard := range guards {
+		t.Run(shell, func(t *testing.T) {
+			script := captureInitScript(t, shell)
+
+			head, _, found := strings.Cut(script, "exec iris")
+			if !found {
+				t.Fatalf("%s init script has no autostart", shell)
+			}
+
+			cond := strings.LastIndex(head, "\nif ")
+			if cond < 0 {
+				t.Fatalf("%s autostart is not inside an if", shell)
+			}
+
+			if !strings.Contains(head[cond:], guard) {
+				t.Fatalf("%s autostart is not guarded by %q:\n%s", shell, guard, head[cond:])
+			}
+		})
+	}
+}
+
 func TestMigrateFishEvalCmd(t *testing.T) {
 	legacy := "# Iris Autocomplete\niris init fish | source\n\nset -gx EDITOR nvim\n"
 

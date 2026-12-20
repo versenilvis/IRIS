@@ -33,7 +33,9 @@ fi
 
 # a non-interactive shell (tool runners sourcing rc files, scripts) has no
 # prompt to complete, and exec'ing here would seize the tty from the real iris
-if [[ -o interactive ]] && [ -t 0 ] && [ -z "$IRIS_PID" ] && [ -z "$IRIS_RESCUE" ] && [ -z "$ZSH_EXECUTION_STRING" ]; then
+# Herdr finds a pane's agent by the pane's process; exec'ing here would make
+# iris that process and hide the shell and the agent behind it
+if [[ -o interactive ]] && [ -t 0 ] && [ -z "$IRIS_PID" ] && [ -z "$IRIS_RESCUE" ] && [ -z "$ZSH_EXECUTION_STRING" ] && [ "${HERDR_ENV:-}" != "1" ]; then
     export IRIS_ACTIVE_SHELL="zsh"
     if [ -n "$FNM_MULTISHELL_PATH" ]; then
         path=(${path:#*fnm_multishells*})
@@ -107,7 +109,9 @@ fi
 
 # a non-interactive shell (tool runners sourcing rc files, scripts) has no
 # prompt to complete, and exec'ing here would seize the tty from the real iris
-if [[ $- == *i* ]] && [ -t 0 ] && [ -z "$IRIS_PID" ] && [ -z "$IRIS_RESCUE" ] && [ -z "$BASH_EXECUTION_STRING" ]; then
+# Herdr finds a pane's agent by the pane's process; exec'ing here would make
+# iris that process and hide the shell and the agent behind it
+if [[ $- == *i* ]] && [ -t 0 ] && [ -z "$IRIS_PID" ] && [ -z "$IRIS_RESCUE" ] && [ -z "$BASH_EXECUTION_STRING" ] && [ "${HERDR_ENV:-}" != "1" ]; then
     export IRIS_ACTIVE_SHELL="bash"
     if [ -n "$FNM_MULTISHELL_PATH" ]; then
         PATH="${PATH//:$FNM_MULTISHELL_PATH\/bin:/:}"
@@ -235,7 +239,9 @@ end
 
 # a non-interactive shell (tool runners sourcing rc files, scripts) has no
 # prompt to complete, and exec'ing here would seize the tty from the real iris
-if status is-interactive; and test -t 0; and not set -q IRIS_PID; and not set -q IRIS_RESCUE
+# Herdr finds a pane's agent by the pane's process; exec'ing here would make
+# iris that process and hide the shell and the agent behind it
+if status is-interactive; and test -t 0; and not set -q IRIS_PID; and not set -q IRIS_RESCUE; and test "$HERDR_ENV" != "1"
     set -gx IRIS_ACTIVE_SHELL "fish"
     if set -q FNM_MULTISHELL_PATH
         set -l fnm_idx (contains -i $FNM_MULTISHELL_PATH $fish_user_paths)
