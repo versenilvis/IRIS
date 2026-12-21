@@ -277,49 +277,6 @@ func TestCandidate_LiteralPrefixAndCaseSensitivity(t *testing.T) {
 	}
 }
 
-// 7. sequence candidates: exact cwd beats far cwd, and empty query returns ordered sequence
-func TestCandidate_SequenceCandidates(t *testing.T) {
-	store := newTestStore(t)
-	ctx := context.Background()
-
-	cwdA := "/home/user/repo_a"
-	pidA := "/home/user/repo_a"
-	cwdB := "/home/user/repo_b"
-
-	_ = store.RecordSequence(ctx, "git add .", "git commit -m \"local\"", cwdA, 0)
-
-	for range 500 {
-		_, err := store.db.ExecContext(ctx, `
-INSERT INTO command_sequences (prev_cmd, next_cmd, cwd, project_id, count, last_used)
-VALUES ('git add .', 'git push origin main', ?, ?, 1, CURRENT_TIMESTAMP)
-ON CONFLICT(prev_cmd, next_cmd, cwd) DO UPDATE SET count = count + 1`, cwdB, cwdB)
-		if err != nil {
-			t.Fatalf("insert failed: %v", err)
-		}
-	}
-
-	// empty prefix should predict next command with exact cwd ranking highest
-	candsEmpty := store.QuerySequenceCandidates(ctx, "git add .", "", cwdA, pidA)
-	if len(candsEmpty) < 2 {
-		t.Fatalf("expected >= 2 sequence candidates, got %d", len(candsEmpty))
-	}
-	if candsEmpty[0].Cmd != "git commit -m \"local\"" {
-		t.Fatalf("expected local commit to rank first, got %s (tier %d)", candsEmpty[0].Cmd, candsEmpty[0].Tier)
-	}
-
-	// prefix query: local commit must rank first
-	candsPrefix := store.QuerySequenceCandidates(ctx, "git add .", "git c", cwdA, pidA)
-	if len(candsPrefix) == 0 || candsPrefix[0].Cmd != "git commit -m \"local\"" {
-		t.Fatalf("expected git commit local to rank first for git c prefix, got %v", candsPrefix)
-	}
-
-	// sequence outside project with pid empty is tier 0
-	candsOutside := store.QuerySequenceCandidates(ctx, "git add .", "", "/home/user/dev", "")
-	if len(candsOutside) > 0 && candsOutside[0].Tier != 0 {
-		t.Fatalf("expected tier 0 for sequence outside project, got %d", candsOutside[0].Tier)
-	}
-}
-
 func TestPrefixUpperBound_EdgeCases(t *testing.T) {
 	// case a: empty prefix
 	if upper := prefixUpperBound(""); upper != "" {
@@ -422,25 +379,6 @@ VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)`)
 		}
 	}
 
-	seqStmt, err := tx.PrepareContext(ctx, `
-INSERT INTO command_sequences (prev_cmd, next_cmd, cwd, project_id, count, last_used)
-VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`)
-	if err != nil {
-		t.Fatalf("prepare seq failed: %v", err)
-	}
-	defer func() { _ = seqStmt.Close() }()
-
-	for i := range 20000 {
-		tool := tools[i%len(tools)]
-		prev := fmt.Sprintf("%s prev_%03d", tool, i%100)
-		next := fmt.Sprintf("%s next_%06d", tool, i)
-		cwd := fmt.Sprintf("/home/user/project_%d/sub", i%50)
-		pid := fmt.Sprintf("/home/user/project_%d", i%50)
-		if _, execErr := seqStmt.ExecContext(ctx, prev, next, cwd, pid, (i%5)+1); execErr != nil {
-			t.Fatalf("exec seq insert failed: %v", execErr)
-		}
-	}
-
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("commit failed: %v", err)
 	}
@@ -462,17 +400,6 @@ VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`)
 	slices.Sort(latencies)
 	p95 := latencies[int(float64(iterations)*0.95)]
 	t.Logf("100k rows short prefix ('g','n','git','npm') QueryHistoryCandidates p95: %v (p50: %v)", p95, latencies[iterations/2])
-
-	// test empty prefix for sequences
-	seqLatencies := make([]time.Duration, 50)
-	for i := range 50 {
-		start := time.Now()
-		_ = store.QuerySequenceCandidates(ctx, "git prev_000", "", "/home/user/project_1/sub", "/home/user/project_1")
-		seqLatencies[i] = time.Since(start)
-	}
-	slices.Sort(seqLatencies)
-	p95Seq := seqLatencies[int(float64(len(seqLatencies))*0.95)]
-	t.Logf("empty prefix QuerySequenceCandidates p95 latency: %v (p50: %v)", p95Seq, seqLatencies[25])
 }
 
 func TestBenchmark_RealDB_Comparison(t *testing.T) {

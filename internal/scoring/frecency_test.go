@@ -293,7 +293,6 @@ func TestFrecencyStore_RecordExitCodeZeroVsNonZero(t *testing.T) {
 
 	// exitCode != 0 should not insert
 	_ = store.Record(context.Background(), "failed cmd", cwd, 1)
-	_ = store.RecordSequence(context.Background(), "prev", "failed next", cwd, 1)
 
 	ctx := context.Background()
 
@@ -301,12 +300,6 @@ func TestFrecencyStore_RecordExitCodeZeroVsNonZero(t *testing.T) {
 	_ = store.db.QueryRowContext(ctx, "SELECT count(*) FROM history_entries WHERE cmd = 'failed cmd'").Scan(&count)
 	if count != 0 {
 		t.Fatalf("expected 0 entries for failed cmd, got %d", count)
-	}
-
-	var seqCount int
-	_ = store.db.QueryRowContext(ctx, "SELECT count(*) FROM command_sequences WHERE next_cmd = 'failed next'").Scan(&seqCount)
-	if seqCount != 0 {
-		t.Fatalf("expected 0 sequence entries for failed next, got %d", seqCount)
 	}
 
 	// exitCode == 0 should insert and increment
@@ -345,12 +338,6 @@ func TestFrecencyStore_LegacyMigration(t *testing.T) {
 	}
 	if _, err = rawDB.ExecContext(ctx, "INSERT INTO history_entries (cmd, cwd, count) VALUES ('dead folder cmd', ?, 3)", nonExistingDir); err != nil {
 		t.Fatalf("inserting dead folder cmd failed: %v", err)
-	}
-	if _, err = rawDB.ExecContext(ctx, "INSERT INTO command_sequences (prev_cmd, next_cmd, cwd, count) VALUES ('seq_failed', 'next', ?, 0)", existingDir); err != nil {
-		t.Fatalf("inserting failed sequence failed: %v", err)
-	}
-	if _, err = rawDB.ExecContext(ctx, "INSERT INTO command_sequences (prev_cmd, next_cmd, cwd, count) VALUES ('seq_ok', 'next', ?, 2)", existingDir); err != nil {
-		t.Fatalf("inserting ok sequence failed: %v", err)
 	}
 	_ = rawDB.Close()
 
@@ -400,19 +387,6 @@ func TestFrecencyStore_LegacyMigration(t *testing.T) {
 		t.Fatalf("expected project_id='' for dead folder, got %q (err=%v)", val, err)
 	}
 
-	// sequence count <= 0 rows must be deleted
-	var failedSeqCount int
-	_ = checkDB.QueryRowContext(ctx, "SELECT count(*) FROM command_sequences WHERE prev_cmd = 'seq_failed'").Scan(&failedSeqCount)
-	if failedSeqCount != 0 {
-		t.Fatalf("expected failed sequence (count=0) to be deleted, found %d", failedSeqCount)
-	}
-
-	// sequence ok row must have project_id backfilled
-	var seqPid string
-	err = checkDB.QueryRowContext(ctx, "SELECT project_id FROM command_sequences WHERE prev_cmd = 'seq_ok'").Scan(&seqPid)
-	if err != nil || seqPid != existingDir {
-		t.Fatalf("expected project_id=%q for seq_ok, got %q (err=%v)", existingDir, seqPid, err)
-	}
 	_ = checkDB.Close()
 
 	// 4. Reopen already-migrated database: verify .bak is not recreated
@@ -562,15 +536,6 @@ func TestFrecencyStore_CwdNormalization(t *testing.T) {
 	candidates := store.QueryHistoryCandidates(ctx, "git", testDir, "")
 	if len(candidates) != 1 || candidates[0].Tier != 4 {
 		t.Fatalf("expected tier 4 candidate, got %v", candidates)
-	}
-
-	// test RecordSequence and query with trailing slash mismatch
-	if err := store.RecordSequence(ctx, "git status", "git diff", dirWithSlash, 0); err != nil {
-		t.Fatalf("record sequence failed: %v", err)
-	}
-	seqEntries, ok := store.QuerySequencesWithFallback(ctx, "git status", testDir)
-	if !ok || len(seqEntries) != 1 || seqEntries[0].NextCmd != "git diff" {
-		t.Fatalf("expected sequence entry, got %v", seqEntries)
 	}
 
 	// test QueryTransitionsWithFallback across trailing slash difference

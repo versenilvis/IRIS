@@ -32,14 +32,6 @@ type TransitionEntry struct {
 	LastUsed     time.Time
 }
 
-type SequenceEntry struct {
-	PrevCmd  string
-	NextCmd  string
-	Cwd      string
-	Count    int
-	LastUsed time.Time
-}
-
 type Candidate struct {
 	Weight   float64
 	Scopes   int
@@ -176,18 +168,6 @@ CREATE TABLE IF NOT EXISTS command_transitions (
 
 CREATE INDEX IF NOT EXISTS idx_transitions_prev_cwd ON command_transitions(prev_skeleton, cwd);
 
-CREATE TABLE IF NOT EXISTS command_sequences (
-    id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    prev_cmd  TEXT NOT NULL,
-    next_cmd  TEXT NOT NULL,
-    cwd       TEXT NOT NULL,
-    project_id TEXT DEFAULT NULL,
-    count     INTEGER DEFAULT 1,
-    last_used TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE(prev_cmd, next_cmd, cwd)
-);
-
-CREATE INDEX IF NOT EXISTS idx_sequences_prev_cwd ON command_sequences(prev_cmd, cwd);
 `
 	if _, err := f.db.ExecContext(ctxTimeout, schema); err != nil {
 		return err
@@ -197,23 +177,16 @@ CREATE INDEX IF NOT EXISTS idx_sequences_prev_cwd ON command_sequences(prev_cmd,
 	if err != nil {
 		return err
 	}
-	addedSeq, err := f.addColumnIfNotExists(ctxTimeout, "command_sequences", "project_id", "TEXT DEFAULT NULL")
-	if err != nil {
-		return err
-	}
-
 	indexSQL := `
 CREATE INDEX IF NOT EXISTS idx_history_project_cmd ON history_entries(project_id, cmd);
-CREATE INDEX IF NOT EXISTS idx_sequences_project_prev ON command_sequences(project_id, prev_cmd);
 `
 	if _, err := f.db.ExecContext(ctxTimeout, indexSQL); err != nil {
 		return err
 	}
 
-	if addedHist || addedSeq {
+	if addedHist {
 		cleanupSQL := `
 DELETE FROM history_entries WHERE count <= 0;
-DELETE FROM command_sequences WHERE count <= 0;
 `
 		if _, err := f.db.ExecContext(ctxTimeout, cleanupSQL); err != nil {
 			return err
@@ -268,8 +241,10 @@ func (f *FrecencyStore) addColumnIfNotExists(ctx context.Context, table, column,
 	return true, nil
 }
 
-func (f *FrecencyStore) backfillTable(ctx context.Context, table string) {
-	rows, err := f.db.QueryContext(ctx, "SELECT DISTINCT cwd FROM "+table+" WHERE project_id IS NULL")
+func (f *FrecencyStore) backfillProjectIDs() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rows, err := f.db.QueryContext(ctx, "SELECT DISTINCT cwd FROM history_entries WHERE project_id IS NULL")
 	if err != nil {
 		return
 	}
@@ -292,20 +267,9 @@ func (f *FrecencyStore) backfillTable(ctx context.Context, table string) {
 			pid = workspace.ProjectID(workspace.DetectRoot(norm))
 		}
 		f.mu.Lock()
-		_, _ = f.db.ExecContext(ctx, "UPDATE "+table+" SET project_id = ? WHERE cwd = ? AND project_id IS NULL", pid, d)
+		_, _ = f.db.ExecContext(ctx, "UPDATE history_entries SET project_id = ? WHERE cwd = ? AND project_id IS NULL", pid, d)
 		f.mu.Unlock()
 	}
-}
-
-func (f *FrecencyStore) backfillProjectIDs() {
-	if f == nil || f.db == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	f.backfillTable(ctx, "history_entries")
-	f.backfillTable(ctx, "command_sequences")
 }
 
 func (f *FrecencyStore) Record(ctx context.Context, cmd, cwd string, exitCode int) error {
@@ -396,134 +360,6 @@ func IsNavCommand(cmd string) bool {
 		return false
 	}
 	return navCommands[fields[0]]
-}
-
-func (f *FrecencyStore) RecordSequence(ctx context.Context, prevCmd, nextCmd, cwd string, nextExitCode int) error {
-	if f == nil {
-		return nil
-	}
-	prevCmd = strings.TrimSpace(prevCmd)
-	nextCmd = strings.TrimSpace(nextCmd)
-	cwd = strings.TrimSpace(cwd)
-	if prevCmd == "" || nextCmd == "" || cwd == "" {
-		return nil
-	}
-	if nextExitCode != 0 {
-		return nil
-	}
-	if IsNavCommand(nextCmd) && strings.EqualFold(prevCmd, nextCmd) {
-		return nil
-	}
-
-	normCwd := workspace.Normalize(cwd)
-	projectID := workspace.ProjectID(workspace.DetectRoot(normCwd))
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	ctxTimeout, cancel := context.WithTimeout(ctx, 1000*time.Millisecond)
-	defer cancel()
-
-	query := `
-INSERT INTO command_sequences (prev_cmd, next_cmd, cwd, project_id, count, last_used)
-VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
-ON CONFLICT(prev_cmd, next_cmd, cwd) DO UPDATE SET
-    project_id = COALESCE(NULLIF(excluded.project_id, ''), project_id),
-    count = count + 1,
-    last_used = CURRENT_TIMESTAMP;
-`
-	_, err := f.db.ExecContext(ctxTimeout, query, prevCmd, nextCmd, normCwd, projectID)
-	return err
-}
-
-func (f *FrecencyStore) QuerySequencesWithFallback(ctx context.Context, prevCmd, cwd string) ([]SequenceEntry, bool) {
-	if f == nil {
-		return nil, false
-	}
-	prevCmd = strings.TrimSpace(prevCmd)
-	cwd = workspace.Normalize(strings.TrimSpace(cwd))
-	if prevCmd == "" {
-		return nil, false
-	}
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	ctxTimeout, cancel := context.WithTimeout(ctx, 1000*time.Millisecond)
-	defer cancel()
-
-	var localEntries []SequenceEntry
-	rows, err := f.db.QueryContext(ctxTimeout, `
-SELECT prev_cmd, next_cmd, cwd, count, last_used
-FROM command_sequences
-WHERE prev_cmd = ? AND cwd = ? AND count > 0
-ORDER BY count DESC
-`, prevCmd, cwd)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var prev, next, rCwd string
-			var count int
-			var lastUsedRaw string
-			if err := rows.Scan(&prev, &next, &rCwd, &count, &lastUsedRaw); err == nil {
-				t, _ := parseTimestamp(lastUsedRaw)
-				localEntries = append(localEntries, SequenceEntry{
-					PrevCmd:  prev,
-					NextCmd:  next,
-					Cwd:      rCwd,
-					Count:    count,
-					LastUsed: t,
-				})
-			}
-		}
-		if rowErr := rows.Err(); rowErr != nil {
-			localEntries = nil
-		}
-	}
-	if len(localEntries) > 0 {
-		return localEntries, true
-	}
-
-	var globalEntries []SequenceEntry
-	gRows, gErr := f.db.QueryContext(ctxTimeout, `
-SELECT prev_cmd, next_cmd, SUM(count) as total_count, MAX(last_used) as max_last_used
-FROM command_sequences
-WHERE prev_cmd = ? AND count > 0
-GROUP BY next_cmd
-ORDER BY total_count DESC
-`, prevCmd)
-	if gErr == nil {
-		defer gRows.Close()
-		for gRows.Next() {
-			var prev, next string
-			var count int
-			var lastUsedRaw string
-			if err := gRows.Scan(&prev, &next, &count, &lastUsedRaw); err == nil {
-				t, _ := parseTimestamp(lastUsedRaw)
-				globalEntries = append(globalEntries, SequenceEntry{
-					PrevCmd:  prev,
-					NextCmd:  next,
-					Cwd:      "",
-					Count:    count,
-					LastUsed: t,
-				})
-			}
-		}
-		if gRowErr := gRows.Err(); gRowErr != nil {
-			globalEntries = nil
-		}
-	}
-	if len(globalEntries) > 0 {
-		return globalEntries, false
-	}
-
-	return nil, false
 }
 
 type localRow struct {
@@ -711,103 +547,6 @@ func (f *FrecencyStore) QueryHistoryCandidates(ctx context.Context, prefix, cwd,
 						cmd:   cmd,
 						total: total, scopes: scopes,
 						last: t,
-					})
-				}
-			}
-			if gRowErr := gRows.Err(); gRowErr != nil {
-				global = nil
-			}
-		}
-	}()
-
-	return rank(local, global, cwd, pid)
-}
-
-func (f *FrecencyStore) QuerySequenceCandidates(ctx context.Context, prevCmd, prefix, cwd, pid string) []Candidate {
-	if f == nil || prevCmd == "" {
-		return nil
-	}
-	prevCmd = strings.TrimSpace(prevCmd)
-	cwd = workspace.Normalize(strings.TrimSpace(cwd))
-	pid = strings.TrimSpace(pid)
-
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	ctxTimeout, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-	defer cancel()
-
-	var local []localRow
-	var global []globalRow
-
-	var filterClause string
-	var filterArgs []any
-	if prefix != "" {
-		filterClause = " AND instr(next_cmd, ?) = 1 AND next_cmd != ?"
-		filterArgs = []any{prefix, prefix}
-	}
-
-	baseSeq := "SELECT next_cmd, cwd, COALESCE(project_id,''), count, last_used FROM command_sequences WHERE count > 0 AND prev_cmd = ?"
-	var localSQL string
-	var localArgs []any
-	if pid != "" {
-		localSQL = baseSeq + " AND cwd = ?" + filterClause + "\nUNION\n" + baseSeq + " AND project_id = ?" + filterClause + "\nORDER BY count DESC LIMIT ?"
-		localArgs = append([]any{prevCmd, cwd}, filterArgs...)
-		localArgs = append(localArgs, prevCmd, pid)
-		localArgs = append(localArgs, filterArgs...)
-		localArgs = append(localArgs, LocalLimit)
-	} else {
-		localSQL = baseSeq + " AND cwd = ?" + filterClause + "\nORDER BY count DESC LIMIT ?"
-		localArgs = append([]any{prevCmd, cwd}, filterArgs...)
-		localArgs = append(localArgs, LocalLimit)
-	}
-
-	globalSQL := "SELECT next_cmd, SUM(count), MAX(last_used) FROM command_sequences WHERE count > 0 AND prev_cmd = ?" + filterClause + "\nGROUP BY next_cmd ORDER BY SUM(count) DESC LIMIT ?"
-	globalArgs := append([]any{prevCmd}, filterArgs...)
-	globalArgs = append(globalArgs, GlobalLimit)
-
-	func() {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-
-		if rows, err := f.db.QueryContext(ctxTimeout, localSQL, localArgs...); err == nil {
-			defer func() { _ = rows.Close() }()
-			for rows.Next() {
-				var nextCmd, rCwd, rPid, lastRaw string
-				var count int
-				if scanErr := rows.Scan(&nextCmd, &rCwd, &rPid, &count, &lastRaw); scanErr == nil {
-					if IsNavCommand(nextCmd) && strings.EqualFold(nextCmd, prevCmd) {
-						continue
-					}
-					t, _ := parseTimestamp(lastRaw)
-					local = append(local, localRow{
-						cmd:   nextCmd,
-						cwd:   rCwd,
-						pid:   rPid,
-						count: count,
-						last:  t,
-					})
-				}
-			}
-			if rowErr := rows.Err(); rowErr != nil {
-				local = nil
-			}
-		}
-
-		if gRows, err := f.db.QueryContext(ctxTimeout, globalSQL, globalArgs...); err == nil {
-			defer func() { _ = gRows.Close() }()
-			for gRows.Next() {
-				var nextCmd, lastRaw string
-				var total int
-				if scanErr := gRows.Scan(&nextCmd, &total, &lastRaw); scanErr == nil {
-					if IsNavCommand(nextCmd) && strings.EqualFold(nextCmd, prevCmd) {
-						continue
-					}
-					t, _ := parseTimestamp(lastRaw)
-					global = append(global, globalRow{
-						cmd:   nextCmd,
-						total: total,
-						last:  t,
 					})
 				}
 			}
