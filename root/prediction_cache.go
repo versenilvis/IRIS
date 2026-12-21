@@ -1,8 +1,11 @@
 package root
 
 import (
+	"cmp"
 	"context"
+	"math"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -16,6 +19,7 @@ import (
 type predictionSnapshot struct {
 	cwd            string
 	steps, history []scoring.Candidate
+	feedback       map[string]float64
 	navigation     map[string]int
 	version        uint64
 }
@@ -64,6 +68,14 @@ func (p *predictionCache) run(ctx context.Context, session predictionSession, re
 		steps, err := history.Refresh(wait, store, scope)
 		candidates := store.QueryHistoryCandidates(wait, "", cwd, scope.Project)
 		snap := &predictionSnapshot{cwd: cwd, steps: steps, history: candidates, navigation: history.NavigationCounts(), version: version}
+		snap.feedback = store.PredictionFeedback(wait, cwd)
+		if len(snap.feedback) > 0 {
+			for _, list := range [][]scoring.Candidate{steps, candidates} {
+				slices.SortStableFunc(list, func(a, b scoring.Candidate) int {
+					return cmp.Or(cmp.Compare(b.Tier, a.Tier), cmp.Compare(snap.weight(b), snap.weight(a)))
+				})
+			}
+		}
 		cancel()
 		if err != nil || cwd != spec.GetCWD() || !config.Get().Core.Prediction || version != p.version.Load() {
 			continue
@@ -85,6 +97,14 @@ func (p *predictionCache) find(query, shellName string) string {
 	return snapshot.choose(query, shellName)
 }
 
+func (s *predictionSnapshot) weight(c scoring.Candidate) float64 {
+	w := c.Weight
+	if w == 0 {
+		w = float64(c.Count)
+	}
+	return w * math.Exp2(s.feedback[c.Cmd])
+}
+
 func (s *predictionSnapshot) promptChoice(list []scoring.Candidate) string {
 	var best scoring.Candidate
 	var top, second, total float64
@@ -97,10 +117,7 @@ func (s *predictionSnapshot) promptChoice(list []scoring.Candidate) string {
 			tier = c.Tier
 			top, second, total = 0, 0, 0
 		}
-		w := c.Weight
-		if w == 0 {
-			w = float64(c.Count)
-		}
+		w := s.weight(c)
 		if scoring.IsNavCommand(c.Cmd) && s.navigation[c.Cmd] < 2 {
 			if c.Weight > 0 {
 				total += w
@@ -114,7 +131,7 @@ func (s *predictionSnapshot) promptChoice(list []scoring.Candidate) string {
 			second = w
 		}
 	}
-	if best.Count < 2 {
+	if best.Count < 2 || s.feedback[best.Cmd] <= -1 {
 		return ""
 	}
 	// A narrow lead in a noisy context isn't enough to interrupt an empty prompt.
@@ -157,4 +174,39 @@ func (s *predictionSnapshot) choose(query, shellName string) string {
 		}
 	}
 	return ""
+}
+
+type promptFeedback struct {
+	shown               string
+	accepted, dismissed bool
+}
+
+func (p *promptFeedback) observe(cmd string) {
+	if cmd != "" && !p.accepted && !p.dismissed {
+		p.shown = cmd
+	}
+}
+
+func (p promptFeedback) record(cwd, executed string) {
+	if p.shown == "" || !config.Get().Core.Prediction {
+		return
+	}
+	delta := -0.5
+	switch {
+	case p.accepted && executed == p.shown:
+		delta = 1
+	case executed == p.shown:
+		delta = 0.5
+	case p.accepted:
+		delta = 0.25
+	case executed == "":
+		delta = -1
+	}
+	store, err := scoring.GetFrecencyStore()
+	if err != nil || store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = store.RecordPredictionFeedback(ctx, cwd, p.shown, delta)
 }

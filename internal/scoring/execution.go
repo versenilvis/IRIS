@@ -18,6 +18,7 @@ func (f *FrecencyStore) initExecutions(ctx context.Context) error {
 		}
 	}
 	_, err := f.db.ExecContext(ctx, `
+ CREATE TABLE IF NOT EXISTS prediction_feedback (cwd TEXT,cmd TEXT,score REAL,updated INTEGER,PRIMARY KEY(cwd,cmd)) WITHOUT ROWID;
  CREATE INDEX IF NOT EXISTS event_session ON history_events(session_id, ran_at_ns) WHERE session_id IS NOT NULL;
  CREATE INDEX IF NOT EXISTS event_project ON history_events(project_id,id) WHERE project_id IS NOT NULL;
  CREATE INDEX IF NOT EXISTS event_dir ON history_events(cwd,id) WHERE cwd IS NOT NULL;`)

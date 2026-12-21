@@ -499,6 +499,7 @@ func runWrapper() {
 	disableGhostText.Store(config.Get().UI.GhostText == config.GhostTextOff)
 	var renderOverlayFn atomic.Value // holds func()
 	renderOverlayFn.Store(func() {})
+	var feedback promptFeedback // guarded by bufferMu
 	predictions := predictionCache{refresh: make(chan struct{}, 1)}
 	predictCtx, stopPredict := context.WithCancel(context.Background())
 	defer stopPredict()
@@ -865,6 +866,8 @@ func runWrapper() {
 					cmd = reported
 				}
 				submitted = ""
+				response := feedback
+				feedback = promptFeedback{}
 				if cmd != "" {
 					confirmed = cmd
 				}
@@ -876,6 +879,9 @@ func runWrapper() {
 					startCWD = spec.GetCWD()
 					cwd := startCWD
 					pending = integration.StartCommand(cmd, func() scoring.Execution { return session.execution(cwd) })
+					if response.shown != "" {
+						go response.record(cwd, cmd)
+					}
 				}
 				writeStdout([]byte(overlay.ClearAndDisable()))
 				SetCurrentAISuggestion(nil)
@@ -1141,6 +1147,14 @@ func runWrapper() {
 		aiMu.Unlock()
 
 		var b strings.Builder
+		renderHint := func() {
+			b.WriteString(overlay.RenderGhostText(bufCopy, navCopy, offsetCopy == 0))
+			bufferMu.Lock()
+			if naiveBuffer == queryForSearch && !isCommandActive.Load() {
+				feedback.observe(overlay.ShownPrediction())
+			}
+			bufferMu.Unlock()
+		}
 		overlay.SetScreenLine(queryForSearch)
 		overlay.SetCursorOffset(offsetCopy)
 		if !navCopy {
@@ -1158,6 +1172,7 @@ func runWrapper() {
 					overlay.SetPrediction(predicted)
 					if predicted != "" {
 						b.WriteString(overlay.RenderGhostText("", false, true))
+						feedback.observe(overlay.ShownPrediction())
 						bufferMu.Unlock()
 						writeStdout([]byte(b.String()))
 						return
@@ -1202,7 +1217,7 @@ func runWrapper() {
 			if len(results) == 0 || (len(results) == 1 && strings.TrimSpace(results[0].Cmd) == strings.TrimSpace(queryForSearch) && !strings.HasSuffix(bufCopy, " ")) {
 				b.WriteString(overlay.HideMenu(queryForSearch))
 				if !disableGhostText.Load() && overlay.GetPrediction() != "" {
-					b.WriteString(overlay.RenderGhostText(bufCopy, false, offsetCopy == 0))
+					renderHint()
 				}
 				writeStdout([]byte(b.String()))
 				return
@@ -1223,7 +1238,7 @@ func runWrapper() {
 
 		overlay.SetUserNavigated(navCopy)
 		if !disableGhostText.Load() {
-			b.WriteString(overlay.RenderGhostText(bufCopy, navCopy, offsetCopy == 0))
+			renderHint()
 		}
 		currentCmd := overlay.GetCurrentCmd()
 		logger.Debugf("RenderOverlay nav: %v, typedQuery: '%s', currentCmd: '%s'", navCopy, overlay.GetTypedQuery(), currentCmd)
@@ -1285,6 +1300,9 @@ func runWrapper() {
 			return false
 		}
 		naiveBuffer = pred
+		if !feedback.dismissed {
+			feedback = promptFeedback{shown: pred, accepted: true}
+		}
 		bufferMu.Unlock()
 		writeStdout([]byte(overlay.ClearAndDisable()))
 		userNavigated.Store(false)
@@ -1836,6 +1854,12 @@ func runWrapper() {
 					if !intercepted {
 						isStandaloneEsc := n == 1 && b == '\033'
 						if isStandaloneEsc {
+							bufferMu.Lock()
+							if shown := overlay.ShownPrediction(); shown != "" && !feedback.dismissed {
+								go (promptFeedback{shown: shown}).record(spec.GetCWD(), "")
+								feedback = promptFeedback{dismissed: true}
+							}
+							bufferMu.Unlock()
 							activeModeMu.RLock()
 							isHistMode := activeMode == "history"
 							activeModeMu.RUnlock()
@@ -1934,6 +1958,7 @@ func runWrapper() {
 					bufferMu.Lock()
 					naiveBuffer = ""
 					cursorOffset = 0
+					feedback = promptFeedback{}
 					if b == 0x03 {
 						pendingMultiline = ""
 						submitted = ""
