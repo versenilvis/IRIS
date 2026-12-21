@@ -3,9 +3,11 @@ package scoring
 import (
 	"cmp"
 	"context"
+	"math"
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 )
 
 type commandEvent struct {
@@ -45,25 +47,60 @@ type step struct {
 	failed bool
 }
 
-func learn(events []commandEvent, scope Execution) []Candidate {
+type chain [3]step
+
+func firstWord(s string) string {
+	word, _, _ := strings.Cut(strings.TrimSpace(s), " ")
+	return word
+}
+
+// Prefer literal matches. Only generalize arguments of recognized subcommands.
+func (c chain) match(other chain, shapes map[string]string) int {
+	shape := func(cmd string) string {
+		if s, ok := shapes[cmd]; ok {
+			return s
+		}
+		s := ExtractSkeleton(cmd)
+		if !strings.Contains(s, " ") {
+			s = ""
+		}
+		shapes[cmd] = s
+		return s
+	}
+	depth := 0
+	for i, a := range c {
+		b := other[i]
+		if a.cmd == "" || b.cmd == "" || a.failed != b.failed {
+			break
+		}
+		if a.cmd != b.cmd {
+			if firstWord(a.cmd) != firstWord(b.cmd) || shape(a.cmd) == "" || shape(a.cmd) != shape(b.cmd) {
+				break
+			}
+		}
+		depth++
+	}
+	return depth
+}
+
+func learn(events []commandEvent, scope Execution, arrived bool) []Candidate {
+	if len(events) == 0 {
+		return nil
+	}
 	flows := map[string]workflow{}
-	counts := map[step]map[string]Candidate{}
-	for _, e := range events {
+	before := make([]chain, len(events))
+	after := make(map[int64]chain, len(events))
+	for i, e := range events {
 		w := flows[e.session]
 		if w.panes == nil || w.last.id != e.prior {
 			w = workflow{panes: make(map[string]commandEvent)}
 		}
 		prev := w.previous(e.pane, e.start)
-		if e.completed() && (e.prior == 0 || prev.completed() && prev.id != 0 && prev.end <= e.start) {
-			key := step{prev.cmd, prev.code != 0}
-			if counts[key] == nil {
-				counts[key] = map[string]Candidate{}
-			}
-			c := counts[key][e.cmd]
-			c.Cmd = e.cmd
-			c.Count++
-			c.Tier = max(c.Tier, tierOf(e.cwd, scope.Project, scope.CWD, scope.Project))
-			counts[key][e.cmd] = c
+		if prev.end <= e.start {
+			before[i] = after[prev.id]
+		}
+		if e.completed() {
+			after[e.id] = chain{{e.cmd, e.code != 0}, before[i][0], before[i][1]}
 		}
 		w.last = e
 		w.panes[e.pane] = e
@@ -71,36 +108,78 @@ func learn(events []commandEvent, scope Execution) []Candidate {
 	}
 	current := flows[scope.Session]
 	prev := current.previous(scope.Pane, 1<<63-1)
-	if current.last.id != 0 && (prev.id == 0 || !prev.completed()) {
+	if !arrived && current.last.id != 0 && (prev.id == 0 || !prev.completed()) {
 		return nil
 	}
-	var out []Candidate
-	for _, c := range counts[step{prev.cmd, prev.code != 0}] {
-		if c.Cmd == prev.cmd && IsNavCommand(c.Cmd) {
+	contextChain := after[prev.id]
+	shapes := map[string]string{}
+	var groups [4][]int
+	local := false
+	for i, e := range events {
+		depth := 0
+		switch {
+		case arrived:
+			// Entering an interactive app counts before it returns.
+			if !e.arrived || e.cwd != scope.CWD || e.code == 128+int(syscall.SIGINT) {
+				continue
+			}
+		case !e.completed():
+			continue
+		case prev.id == 0:
+			if e.prior != 0 {
+				continue
+			}
+		default:
+			depth = contextChain.match(before[i], shapes)
+			if depth == 0 || e.cmd == prev.cmd && IsNavCommand(e.cmd) {
+				continue
+			}
+		}
+		if !local && e.cwd == scope.CWD {
+			local = true
+			groups = [4][]int{}
+		}
+		if local && e.cwd != scope.CWD {
 			continue
 		}
+		groups[depth] = append(groups[depth], i)
+	}
+	// Back off to shorter suffixes when the longer sequence was only seen once.
+	depth := 3
+	for support := len(groups[depth]); depth > 1 && support < 2; support += len(groups[depth]) {
+		depth--
+	}
+	if arrived || prev.id == 0 {
+		depth = 0
+	}
+	counts := map[string]Candidate{}
+	newest := events[len(events)-1].start
+	tiers := map[string]int{scope.CWD: 4}
+	indices := groups[depth]
+	for _, group := range groups[depth+1:] {
+		indices = append(indices, group...)
+	}
+	slices.Sort(indices)
+	for pos, idx := range indices {
+		e := events[idx]
+		tier, ok := tiers[e.cwd]
+		if !ok {
+			tier = tierOf(e.cwd, scope.Project, scope.CWD, scope.Project)
+			tiers[e.cwd] = tier
+		}
+		c := counts[e.cmd]
+		c.Cmd = e.cmd
+		c.Tier = max(c.Tier, tier)
+		c.Count++
+		c.Weight += math.Exp2(-float64(newest-e.start)/float64(7*24*time.Hour) - float64(len(indices)-1-pos)/8)
+		counts[e.cmd] = c
+	}
+	out := make([]Candidate, 0, len(counts))
+	for _, c := range counts {
 		out = append(out, c)
 	}
 	slices.SortFunc(out, func(a, b Candidate) int {
-		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(b.Tier, a.Tier), strings.Compare(a.Cmd, b.Cmd))
-	})
-	return out
-}
-
-func directoryStarts(events []commandEvent, cwd string) []Candidate {
-	counts := make(map[string]int)
-	for _, e := range events {
-		// Entering an interactive app is a useful choice even before it returns.
-		if e.cwd == cwd && e.arrived && e.code != 128+int(syscall.SIGINT) {
-			counts[e.cmd]++
-		}
-	}
-	var out []Candidate
-	for cmd, n := range counts {
-		out = append(out, Candidate{Cmd: cmd, Count: n, Tier: 4})
-	}
-	slices.SortFunc(out, func(a, b Candidate) int {
-		return cmp.Or(cmp.Compare(b.Count, a.Count), strings.Compare(a.Cmd, b.Cmd))
+		return cmp.Or(cmp.Compare(b.Weight, a.Weight), strings.Compare(a.Cmd, b.Cmd))
 	})
 	return out
 }
@@ -183,10 +262,7 @@ func (h *PredictionHistory) Refresh(ctx context.Context, f *FrecencyStore, scope
 	if err != nil {
 		return nil, err
 	}
-	if arrived {
-		return directoryStarts(h.events, scope.CWD), nil
-	}
-	return learn(h.events, scope), nil
+	return learn(h.events, scope, arrived), nil
 }
 
 func (h *PredictionHistory) NavigationCounts() map[string]int {

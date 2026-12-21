@@ -41,6 +41,7 @@ type SequenceEntry struct {
 }
 
 type Candidate struct {
+	Weight   float64
 	Scopes   int
 	Cmd      string
 	Tier     int
