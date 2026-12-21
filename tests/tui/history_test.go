@@ -3,6 +3,7 @@ package tui
 import (
 	"database/sql"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -56,6 +57,53 @@ func TestHistoryRecordsOnlyCommands(t *testing.T) {
    ) WHERE cmd LIKE '%IRIS_DUMMY_%'`).Scan(&leaks)
 			if err != nil || leaks != 0 {
 				t.Fatalf("hidden input persisted: %d, %v", leaks, err)
+			}
+		})
+	}
+}
+
+func TestInterruptedExecutionStatus(t *testing.T) {
+	for _, sh := range []string{"bash", "zsh", "fish"} {
+		t.Run(sh, func(t *testing.T) {
+			home := wordKeyHome(t)
+			term := startInShell(t, sh, home)
+			db, err := sql.Open("sqlite", filepath.Join(home, ".local/share/iris/history.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			for _, tc := range []struct {
+				cmd, key string
+				code     int
+			}{
+				{"false", "", 1}, {"sleep 4", "\x03", 130}, {"sleep 5", "\x1a", 128 + int(syscall.SIGTSTP)},
+			} {
+				if err = term.SendKeys(tuitest.Key(tc.cmd + "\r")); err != nil {
+					t.Fatal(err)
+				}
+				deadline := time.Now().Add(3 * time.Second)
+				sent := false
+				for {
+					var status sql.NullInt64
+					err = db.QueryRowContext(t.Context(), "SELECT exit_code FROM history_events WHERE cmd=? AND session_id IS NOT NULL", tc.cmd).Scan(&status)
+					if err == nil && status.Valid {
+						suspended := sh == "fish" && tc.key == "\x1a" && status.Int64 == -1
+						if int(status.Int64) != tc.code && !suspended {
+							t.Fatalf("%s status %d", tc.cmd, status.Int64)
+						}
+						break
+					}
+					if err == nil && !sent && tc.key != "" {
+						if err = term.SendKeys(tuitest.Key(tc.key)); err != nil {
+							t.Fatal(err)
+						}
+						sent = true
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("no result for %s: %v\n%s", tc.cmd, err, screen(term))
+					}
+					time.Sleep(15 * time.Millisecond)
+				}
 			}
 		})
 	}

@@ -132,3 +132,37 @@ func TestHistoryChangesBoundRepeatedCommands(t *testing.T) {
 		t.Fatalf("expected bounded batch, got %d events at %d (%v)", len(events), cursor, err)
 	}
 }
+
+func TestConcurrentExecutionMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.db")
+	db, err := openRawLegacyDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.ExecContext(t.Context(), `PRAGMA journal_mode=WAL;
+ CREATE TABLE history_events(id INTEGER PRIMARY KEY,cmd TEXT NOT NULL,ran_at_ns INTEGER NOT NULL);
+ INSERT INTO history_events VALUES(1,'echo old',1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	done := make(chan error, 3)
+	for range cap(done) {
+		go func() {
+			f, e := NewFrecencyStore(path)
+			if e == nil {
+				e = f.Close()
+			}
+			done <- e
+		}()
+	}
+	for range cap(done) {
+		if e := <-done; e != nil {
+			t.Error(e)
+		}
+	}
+	var count int
+	if err = db.QueryRowContext(t.Context(), "SELECT count(*) FROM history_events WHERE session_id IS NULL AND exit_code IS NULL AND cmd='echo old'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("legacy metadata: %d, %v", count, err)
+	}
+}

@@ -1,28 +1,49 @@
 # Scoring & ranking architecture (`internal/scoring/`)
 
-The scoring engine ranks suggestions by combining frecency algorithms, workflow sequence learning, and item-type priority rules.
+The scoring engine ranks suggestions and completion candidates by combining frecency algorithms, workflow sequence learning, workspace tiering, and item-type priority rules.
 
 ## Core concepts
 
-### 1. Frecency calculation (`internal/scoring/frecency.go`)
+### 1. Spec mode composite scoring (`internal/scoring/scorer.go`)
 
-Frecency combines execution **frequency** with **recency** decay:
+In spec mode, suggestions from static command specs are evaluated against runtime signals and ranked through a composite score:
 
-$$\text{Score} = \text{Frequency} \times e^{-\lambda \Delta t}$$
+$$\text{FinalScore} = \sum w_i \cdot S_i$$
 
-Commands executed recently receive a higher score multiplier that decays over time.
+Default weights:
+- **BasePriority** ($w_1 = 0.20$): Subcommands default to 30, flags default to 10 (boosted to 80 when typing `-` or `--`).
+- **ContextBonus** ($w_2 = 0.20$): Active directory context and argument hints.
+- **Frecency** ($w_3 = 0.20$): Normalized frecency score from execution history.
+- **Transition** ($w_4 = 0.20$): Sequential pattern match based on previous command skeleton.
+- **MatchQuality** ($w_5 = 0.20$): Exact match vs prefix match vs substring proximity.
 
-### 2. Workflow sequence learning (`internal/scoring/context_rules.go`)
+### 2. Frecency decay calculation (`internal/scoring/frecency.go`)
 
-Iris tracks sequential command pairs to learn common developer workflows (e.g. `git add` $\rightarrow$ `git commit`, `go build` $\rightarrow$ `./iris`). When a parent command skeleton matches the previous command, related suggestions receive a priority boost.
+Frecency combines execution count with step-based recency weights (`RawScore`):
 
-### 3. Skeleton extraction (`internal/scoring/skeleton.go`)
+$$\text{Score} = \text{Count} \times \text{Weight}(\Delta t)$$
 
-`ExtractSkeleton(cmd)` normalizes full command strings into structural skeletons by removing specific arguments and flags (e.g. `git commit -m "feat: test"` $\rightarrow$ `git commit`).
+- **$\le 1$ hour**: weight = 100
+- **$\le 24$ hours**: weight = 50
+- **$\le 7$ days**: weight = 20
+- **$\le 30$ days**: weight = 5
+- **$> 30$ days**: weight = 1
+- Successful commands contribute to frequency. The execution log also preserves failures.
 
-### 4. Spec priority & flag gating (`spec/lookup.go`)
+### 3. Workflow learning
 
-Within spec completion mode:
-- Files and subcommands default to standard priority (`Priority = 30`).
-- Flags and options default to low priority (`Priority = 10`) when typing arguments.
-- When the user explicitly types `-` or `--`, flags are promoted (`Priority = 80`).
+Spec scoring uses skeleton transitions in `command_transitions`. The [independent prediction hint](prediction.md) uses confirmed execution events in the current project and learns separate continuations by outcome.
+
+### 4. Workspace candidate tiering for predictions
+
+When retrieving candidates for ghost text prediction (`PredictionHistory.Refresh` and `QueryHistoryCandidates`), results are categorized into workspace tiers calculated in Go:
+
+- **Tier 4 (Exact CWD)**: Recorded working directory matches `cwd` exactly.
+- **Tier 3 (Descendant)**: Recorded working directory is beneath the current directory within the same project.
+- **Tier 2 (Ancestor)**: Recorded working directory is above the current directory within the same project.
+- **Tier 1 (Project Siblings)**: Different directory branches sharing the same `project_id`.
+- **Tier 0 (Foreign Scope)**: Outside the current project scope or different non-git directories.
+
+### 5. Storage and migration
+
+IRIS uses SQLite in WAL mode under the user data directory. Schema upgrades create a private `history.db.bak` snapshot before adding missing columns. Existing rows retain their timestamps. Project IDs for legacy frequency records are filled in the background.
