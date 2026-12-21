@@ -19,6 +19,7 @@ import (
 type predictionSnapshot struct {
 	cwd            string
 	steps, history []scoring.Candidate
+	continuing     bool
 	feedback       map[string]float64
 	navigation     map[string]int
 	version        uint64
@@ -68,6 +69,7 @@ func (p *predictionCache) run(ctx context.Context, session predictionSession, re
 		steps, err := history.Refresh(wait, store, scope)
 		candidates := store.QueryHistoryCandidates(wait, "", cwd, scope.Project)
 		snap := &predictionSnapshot{cwd: cwd, steps: steps, history: candidates, navigation: history.NavigationCounts(), version: version}
+		snap.continuing = history.Continuing()
 		snap.feedback = store.PredictionFeedback(wait, cwd)
 		if len(snap.feedback) > 0 {
 			for _, list := range [][]scoring.Candidate{steps, candidates} {
@@ -151,7 +153,7 @@ func (s *predictionSnapshot) choose(query, shellName string) string {
 		for source, list := range [][]scoring.Candidate{s.steps, s.history} {
 			choice := ""
 			if query == "" {
-				if source == 1 && len(s.steps) > 1 {
+				if source == 1 && (s.continuing || len(s.steps) > 1) {
 					continue
 				}
 				choice = s.promptChoice(list)

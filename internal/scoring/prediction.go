@@ -216,9 +216,10 @@ func (f *FrecencyStore) predictionEvents(ctx context.Context, scope Execution, a
 // One worker owns this window of events. Re-read unfinished rows because STOP
 // updates the original event without allocating a new ID.
 type PredictionHistory struct {
-	scope  Execution
-	events []commandEvent
-	cursor int64
+	scope      Execution
+	events     []commandEvent
+	cursor     int64
+	continuing bool
 }
 
 func (h *PredictionHistory) Refresh(ctx context.Context, f *FrecencyStore, scope Execution) ([]Candidate, error) {
@@ -257,13 +258,15 @@ func (h *PredictionHistory) Refresh(ctx context.Context, f *FrecencyStore, scope
 	}
 	// The jump itself belongs to the source project and may be absent from this snapshot.
 	var arrived bool
-	err = f.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT cwd<>? AND exit_code=0 FROM history_events
- WHERE session_id=? AND pane_id=? ORDER BY ran_at_ns DESC LIMIT 1),0)`, scope.CWD, scope.Session, scope.Pane).Scan(&arrived)
+	err = f.db.QueryRowContext(ctx, `SELECT COUNT(*)>0,COALESCE(MAX(cwd<>? AND exit_code=0),0)
+ FROM (SELECT cwd,exit_code FROM history_events WHERE session_id=? AND pane_id=? ORDER BY ran_at_ns DESC LIMIT 1)`, scope.CWD, scope.Session, scope.Pane).Scan(&h.continuing, &arrived)
 	if err != nil {
 		return nil, err
 	}
 	return learn(h.events, scope, arrived), nil
 }
+
+func (h *PredictionHistory) Continuing() bool { return h.continuing }
 
 func (h *PredictionHistory) NavigationCounts() map[string]int {
 	// Older frequency records can associate a jump with its destination.
