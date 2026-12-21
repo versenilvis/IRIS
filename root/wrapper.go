@@ -1336,7 +1336,7 @@ func runWrapper() {
 					predictions.request()
 				}
 			}
-			if paste == nil && n > 2 && inputSlice[0] != '\033' {
+			if paste == nil && n > 2 && inputSlice[0] >= ' ' {
 				writeStdout([]byte(overlay.HideGhostTextSync()))
 				if overlay.IsVisible() {
 					writeStdout([]byte(overlay.Clear()))
