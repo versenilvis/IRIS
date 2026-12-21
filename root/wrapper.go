@@ -1999,9 +1999,6 @@ func runWrapper() {
 					}
 					bufferMu.Unlock()
 
-					_, _ = ptmx.Write([]byte{b})
-					// we handle line editing keys manually to keep naiveBuffer in sync
-					// since terminal is in raw mode, we must update our state for every change
 					switch b {
 					case 0x01: // ctrl+a: move to beginning of line
 						bufferMu.Lock()
@@ -2053,7 +2050,7 @@ func runWrapper() {
 								}
 								shouldOverlayDraw = true
 							}
-							continue
+							break
 						}
 						shouldOverlayDraw = true
 						userNavigated.Store(false)
@@ -2081,7 +2078,7 @@ func runWrapper() {
 								}
 								shouldOverlayDraw = true
 							}
-							continue
+							break
 						}
 						shouldOverlayDraw = true
 						userNavigated.Store(false)
@@ -2128,6 +2125,8 @@ func runWrapper() {
 							overlay.SetUserNavigated(false)
 						}
 					}
+					// ZLE can report the edited line as soon as the byte reaches the PTY.
+					_, _ = ptmx.Write([]byte{b})
 				}
 			}
 			if shouldOverlayDraw {
